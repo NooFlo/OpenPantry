@@ -218,7 +218,7 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
             </button>
           )}
           <button className="btn btn-ghost btn-sm" onClick={onClose} disabled={saving}>
-            Cancel
+            Close
           </button>
           <button className="btn btn-primary btn-sm" onClick={doSave} disabled={!canSave}>
             {saving ? "Saving…" : "Save"}
