@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DragEvent } from "react";
-import type { PlanPerson, PreparedMeal, Recipe, Item, PlanShoppingEntry, PlanningFill, PlanningMeal, WeekPlan } from "../types";
+import type { Ingredient, PlanPerson, PreparedMeal, Recipe, Item, PlanShoppingEntry, PlanningFill, PlanningMeal, WeekPlan } from "../types";
 import {
   addPlanFill,
   addPlanMeal,
@@ -18,8 +18,8 @@ import {
 import Sheet from "../components/Sheet";
 import StepperRow from "../components/StepperRow";
 import ThemeToggle from "../components/ThemeToggle";
-import { IconPlus, IconStar, IconX } from "../components/Icons";
-import { maxPortions } from "../lib/cooking";
+import { IconCheck, IconPlus, IconStar, IconX } from "../components/Icons";
+import { baseIngredientName, formatQty, ingredientInStock, maxPortions, scaledAmount } from "../lib/cooking";
 
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MEAL_SUGGESTIONS = ["Breakfast", "Lunch", "Dinner", "Snack"];
@@ -32,6 +32,8 @@ interface PlanningScreenProps {
   onToggleTheme: () => void;
   /** Placing a fill can shop picked optional ingredients — refresh. */
   onShoppingListChange?: () => void;
+  /** Pick the winning option of an "and/or" ingredient group. */
+  onSelectAlternative: (recipeId: string, ingredientId: string) => void;
 }
 
 function mondayOf(d: Date): string {
@@ -59,7 +61,7 @@ interface FillSheetState {
   mealId?: string;
 }
 
-export default function PlanningScreen({ recipes, items, theme, onToggleTheme, onShoppingListChange }: PlanningScreenProps) {
+export default function PlanningScreen({ recipes, items, theme, onToggleTheme, onShoppingListChange, onSelectAlternative }: PlanningScreenProps) {
   const [week, setWeek] = useState(() => mondayOf(new Date()));
   const [plan, setPlan] = useState<WeekPlan | null>(null);
   const [addMealDay, setAddMealDay] = useState<number | null>(null);
@@ -340,6 +342,7 @@ export default function PlanningScreen({ recipes, items, theme, onToggleTheme, o
           plan={plan}
           recipes={recipes}
           items={items}
+          onSelectAlternative={onSelectAlternative}
           onSave={async (mealId, portions, prep, optionalIngredientIds) => {
             const updated = await addPlanFill(mealId, {
               recipeId: fillSheet.drag.kind === "recipe" ? fillSheet.drag.id : undefined,
@@ -616,6 +619,7 @@ function FillSheet({
   items,
   onSave,
   onClose,
+  onSelectAlternative,
 }: {
   drag: DragPayload;
   mealId?: string;
@@ -629,6 +633,8 @@ function FillSheet({
     optionalIngredientIds: string[]
   ) => Promise<void>;
   onClose: () => void;
+  /** pick the winning option of an ingredient alternative group */
+  onSelectAlternative: (recipeId: string, ingredientId: string) => void;
 }) {
   const [target, setTarget] = useState<string | undefined>(mealId);
   const [portions, setPortions] = useState(1);
@@ -657,6 +663,42 @@ function FillSheet({
     drag.kind === "recipe"
       ? recipes.find((r) => r.id === drag.id)?.title ?? "Recipe"
       : plan?.prepared.find((p) => p.id === drag.id)?.name ?? "Prepared meal";
+
+  // multiplied requirement: eaten portions plus every Food Prep multiplier
+  // (each one cooks a whole base-portion batch)
+  const basePortions = recipe?.basePortions ?? 1;
+  const effectivePortions = portions + prep * basePortions;
+  // the required-ingredient glance: rows and pick-one alternative groups
+  type GlanceRow = { kind: "single"; ing: Ingredient } | { kind: "group"; options: Ingredient[] };
+  const glance: GlanceRow[] = [];
+  const seenGroups = new Set<string>();
+  for (const ing of recipe?.ingredients ?? []) {
+    if (ing.optional) continue;
+    if (ing.altGroup) {
+      if (seenGroups.has(ing.altGroup)) continue;
+      seenGroups.add(ing.altGroup);
+      glance.push({
+        kind: "group",
+        options: (recipe?.ingredients ?? []).filter((o) => o.altGroup === ing.altGroup),
+      });
+    } else {
+      glance.push({ kind: "single", ing });
+    }
+  }
+  const itemFor = (ing: Ingredient): Item | undefined =>
+    ing.itemId ? items.find((i) => i.id === ing.itemId) : undefined;
+  const ingState = (ing: Ingredient): "ok" | "missing" | "staple" | "unmapped" => {
+    if (!ing.tracked) return "staple";
+    const item = itemFor(ing);
+    if (!item) return "unmapped";
+    return ingredientInStock(ing, recipe!, effectivePortions, item) ? "ok" : "missing";
+  };
+  const ingQty = (ing: Ingredient): string | null => {
+    const amount = scaledAmount(ing, recipe!, effectivePortions);
+    return amount != null ? formatQty(amount, itemFor(ing)?.unit ?? ing.unit) : null;
+  };
+  const ingName = (ing: Ingredient): string =>
+    itemFor(ing)?.name ?? baseIngredientName(ing.raw);
   const prepared = drag.kind === "prepared" ? plan?.prepared.find((p) => p.id === drag.id) : undefined;
   const maxPortions = prepared ? Math.max(1, prepared.available) : 20;
   const allMealsEmpty = (plan?.meals.length ?? 0) === 0;
@@ -687,7 +729,8 @@ function FillSheet({
       {target && (
         <>
           <StepperRow
-            label="Portions"
+            label="Meal"
+            hint={`portions eaten directly (of ${basePortions} base)`}
             value={portions}
             unit="p"
             active
@@ -696,15 +739,83 @@ function FillSheet({
           />
           {drag.kind === "recipe" && (
             <StepperRow
-              label="Food Prep"
-              hint="extra portions prepared ahead"
+              label="Food prep"
+              hint={`multiplier — every × cooks ${basePortions} portion${basePortions === 1 ? "" : "s"} for Prepared meals`}
               value={prep}
-              unit="p"
+              unit="×"
               active={prep > 0}
               min={0}
               onStep={(d) => setPrep((v) => Math.max(0, v + d))}
             />
           )}
+          {drag.kind === "recipe" && prep > 0 && (
+            <p className="sheet-sub fill-prep-summary">
+              Places a "{label} (prep)" batch with {prep * basePortions} portions under Prepared
+              meals — drag it onto later days as it becomes available.
+            </p>
+          )}
+          {drag.kind === "recipe" && glance.length > 0 && (
+            <>
+              <p className="edit-label optional-picker-label">Ingredients</p>
+              <p className="sheet-sub optional-picker-sub">
+                Scaled for {effectivePortions} portion{effectivePortions === 1 ? "" : "s"} —
+                cooking the meal plus the Food Prep batch.
+              </p>
+              <div className="fill-ings">
+                {glance.map((row, index) =>
+                  row.kind === "single" ? (
+                    (() => {
+                      const state = ingState(row.ing);
+                      const qty = ingQty(row.ing);
+                      return (
+                        <div key={row.ing.id} className={state === "ok" ? "fill-ing ok" : "fill-ing missing"}>
+                          <span className={state === "ok" ? "ing-check-circle" : "fill-ing-dot"} aria-hidden="true">
+                            {state === "ok" ? <IconCheck size={12} /> : ""}
+                          </span>
+                          <span className="fill-ing-name">{ingName(row.ing)}</span>
+                          <span className="fill-ing-qty">{qty}</span>
+                          <span className="fill-ing-state">
+                            {state === "ok"
+                              ? "in stock"
+                              : state === "staple"
+                                ? "always in stock"
+                                : state === "unmapped"
+                                  ? "not in your pantry yet"
+                                  : "missing"}
+                          </span>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div key={`group-${index}`} className="fill-ing alt">
+                      <div className="fill-alt-row">
+                        {row.options.map((option) => {
+                          const state = ingState(option);
+                          const qty = ingQty(option);
+                          return (
+                            <button
+                              key={option.id}
+                              className={option.selected ? "alt-chip selected" : "alt-chip"}
+                              onClick={() => onSelectAlternative(recipe!.id, option.id)}
+                              aria-pressed={Boolean(option.selected)}
+                              title={`${state === "ok" ? "in stock" : state === "staple" ? "always in stock" : "not in stock"}${qty ? ` · ${qty}` : ""}`}
+                            >
+                              <span className="alt-dot" aria-hidden="true" />
+                              <span className="alt-name">{ingName(option)}</span>
+                              <span className={state === "ok" ? "alt-state ok wide" : "alt-state wide"}>
+                                {state === "ok" ? "in stock" : state === "staple" ? "always" : "missing"}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )
+                )}
+              </div>
+            </>
+          )}
+
           {drag.kind === "recipe" && optionalIngredients.length > 0 && (
             <>
               <p className="edit-label optional-picker-label">Optional ingredients</p>

@@ -24,8 +24,8 @@ def committed_by_item() -> dict[str, float]:
         rows = db.execute(
             """
             SELECT ri.item_id AS item_id,
-                   SUM(ri.amount * (f.portions + f.prep_multiplier)
-                       / MAX(r.base_portions, 1)) AS needed
+                   SUM(ri.amount * (f.portions / MAX(r.base_portions, 1)
+                                    + f.prep_multiplier)) AS needed
             FROM plan_fills f
             JOIN plan_meals m ON m.id = f.meal_id
             JOIN recipes r ON r.id = f.recipe_id

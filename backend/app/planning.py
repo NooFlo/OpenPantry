@@ -293,7 +293,7 @@ def _add_optional_picks(db, recipe: dict, portions: float, prep: float,
     if not wanted:
         return
     base = recipe["base_portions"] or 1
-    scale = (max(1, round(portions)) + max(0, round(prep))) / base
+    scale = max(1, round(portions)) / base + max(0, round(prep))
     for ing in recipe["ingredients"]:
         if not ing.get("optional") or ing["id"] not in wanted:
             continue
@@ -440,7 +440,9 @@ def week_shopping_list(week_start: str) -> list[dict]:
         if not recipe:
             continue
         base = recipe["base_portions"] or 1
-        scale = (total["portions"] + total["prep"]) / base
+        # eaten portions scale against the base; every Food Prep multiplier
+        # cooks one whole base-portion batch
+        scale = total["portions"] / base + total["prep"]
         seen_groups = set()
         for ing in recipe["ingredients"]:
             # optional rows only enter the list when explicitly picked at
