@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Item, ItemCreatePayload, ItemPatch, ModelList, PendingBarcode, Recipe, RecipeEditPatch, Receipt, ScanLogEntry, Settings, SettingsPatch, ShoppingListEntry, Tab } from "./types";
+import type { Item, ItemCreatePayload, ItemPatch, ManualRecipePayload, ModelList, PendingBarcode, Recipe, RecipeEditPatch, Receipt, ScanLogEntry, Settings, SettingsPatch, ShoppingListEntry, Tab } from "./types";
 import {
   addMissingToShoppingList,
   addToShoppingList,
@@ -22,6 +22,7 @@ import {
   fetchShoppingList,
   addItemBarcode,
   createItem,
+  createManualRecipe,
   mergeMissingGroup,
   matchRecipeIngredient,
   matchReceiptItem as matchReceiptItemApi,
@@ -329,6 +330,19 @@ export default function App() {
   const saveRecipeEdit = (recipeId: string, patch: RecipeEditPatch) =>
     editRecipe(recipeId, patch).then((updated) => {
       setRecipes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      // the structured builder path can create pantry items for unknown
+      // ingredient names — pull the fresh list when ingredient rows were saved
+      if (patch.ingredients) {
+        fetchItems().then(setItems).catch(console.error);
+      }
+    });
+
+  /** Own-recipe builder save (creation): new recipes join the list, and
+   *  any unknown ingredient names came back as fresh pantry items. */
+  const createOwnRecipe = (payload: ManualRecipePayload) =>
+    createManualRecipe(payload).then((created) => {
+      setRecipes((prev) => [created, ...prev]);
+      return fetchItems().then(setItems);
     });
 
   const removeRecipe = (recipeId: string) =>
@@ -410,6 +424,7 @@ export default function App() {
             portions={portions}
             onPortionsChange={setPortions}
             onImport={importRecipeToState}
+            onCreateOwnRecipe={createOwnRecipe}
             onAddMissing={addMissing}
             onMatchIngredient={matchIngredient}
             onSelectIngredient={selectIngredient}

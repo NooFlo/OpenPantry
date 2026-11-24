@@ -10,6 +10,7 @@ import Sheet from "../components/Sheet";
 import ThemeToggle from "../components/ThemeToggle";
 import ModelSettingsSheet from "../components/ModelSettingsSheet";
 import MissingItemsSheet from "../components/MissingItemsSheet";
+import RecipeEditor, { type RecipeEditorPayload } from "../components/RecipeEditor";
 import {
   IconCheck,
   IconClock,
@@ -19,7 +20,6 @@ import {
   IconPlus,
   IconSearch,
   IconStar,
-  IconX,
 } from "../components/Icons";
 
 type Sort = "newest" | "quickest" | "az";
@@ -36,6 +36,9 @@ interface RecipesScreenProps {
   portions: number;
   onPortionsChange: (p: number) => void;
   onImport: (recipe: Recipe) => void;
+  /** Own-recipe builder save (creation): App calls the API and refreshes
+   *  recipes + items (the builder can create new pantry items). */
+  onCreateOwnRecipe: (payload: RecipeEditorPayload) => Promise<void>;
   onAddMissing: (recipe: Recipe) => Promise<void>;
   onMatchIngredient: (recipeId: string, ingredientId: string, itemName: string) => void;
   onSelectIngredient: (recipeId: string, ingredientId: string) => void;
@@ -54,21 +57,13 @@ interface RecipesScreenProps {
   onToggleTheme: () => void;
 }
 
-/** Draft of a recipe being edited: plain text everything, sent to the API. */
-interface RecipeDraft {
-  title: string;
-  source: string;
-  basePortions: number;
-  ingredients: { id?: string; raw: string }[];
-  steps: string[];
-}
-
 export default function RecipesScreen({
   recipes,
   items,
   portions,
   onPortionsChange,
   onImport,
+  onCreateOwnRecipe,
   onAddMissing,
   onMatchIngredient,
   onSelectIngredient,
@@ -88,7 +83,7 @@ export default function RecipesScreen({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [missingOpen, setMissingOpen] = useState(false);
-  const [kind, setKind] = useState<"link" | "text">("link");
+  const [kind, setKind] = useState<"link" | "text" | "own">("link");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
@@ -99,8 +94,9 @@ export default function RecipesScreen({
   const [addedId, setAddedId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<"ingredients" | "recipe">("ingredients");
   const [activeStep, setActiveStep] = useState<number | null>(null);
-  const [editState, setEditState] = useState<{ recipeId: string; draft: RecipeDraft } | null>(null);
-  const [savingEdit, setSavingEdit] = useState(false);
+  /** The full-page builder: null = closed; "new" = own recipe from the
+   *  Add-recipe sheet; "edit" = an existing recipe re-opened. */
+  const [editor, setEditor] = useState<{ mode: "new" } | { mode: "edit"; recipe: Recipe } | null>(null);
 
   // categories in use — autocomplete suggestions for the nested item sheet
   const categories = useMemo(() => [...new Set(items.map((i) => i.category))], [items]);
@@ -162,7 +158,7 @@ export default function RecipesScreen({
   }, [recipes, query, activeFilters, sort, favoritesOnly]);
 
   const doImport = async () => {
-    if (!value.trim() || busy) return;
+    if (kind === "own" || !value.trim() || busy) return;
     setBusy(true);
     const recipe = await importRecipe(kind, value.trim());
     setBusy(false);
@@ -192,54 +188,27 @@ export default function RecipesScreen({
     }
   };
 
-  const editingDraft =
-    editState && selected && editState.recipeId === selected.id ? editState.draft : null;
-  const setDraft = (updater: (d: RecipeDraft) => RecipeDraft) =>
-    setEditState((prev) => (prev ? { ...prev, draft: updater(prev.draft) } : prev));
-
-  const startEditing = () => {
-    if (!selected) return;
-    setEditState({
-      recipeId: selected.id,
-      draft: {
-        title: selected.title,
-        source: selected.source,
-        basePortions: selected.basePortions,
-        ingredients: selected.ingredients.map((ing) => ({ id: ing.id, raw: ing.raw })),
-        steps: [...selected.steps],
-      },
-    });
-  };
-
-  const saveEditing = async () => {
-    if (!selected || !editingDraft || savingEdit) return;
-    const draft = editingDraft;
-    const ingredients = draft.ingredients.filter((ing) => ing.raw.trim() !== "");
-    if (!draft.title.trim() || ingredients.length === 0) return;
-    setSavingEdit(true);
-    try {
-      await onSaveRecipeEdit(selected.id, {
-        title: draft.title.trim(),
-        source: draft.source.trim(),
-        base_portions: draft.basePortions,
-        ingredients,
-        steps: draft.steps.filter((s) => s.trim() !== ""),
+  const saveEditor = async (payload: RecipeEditorPayload) => {
+    if (!editor) return;
+    if (editor.mode === "edit") {
+      await onSaveRecipeEdit(editor.recipe.id, {
+        title: payload.title,
+        source: payload.source,
+        base_portions: payload.basePortions,
+        ingredients: payload.ingredients,
+        steps: payload.steps,
       });
-      setEditState(null);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setSavingEdit(false);
+    } else {
+      await onCreateOwnRecipe(payload);
     }
   };
 
-  const deleteCurrentRecipe = () => {
-    if (!selected) return;
-    if (!window.confirm(`Delete "${selected.title}"? This cannot be undone.`)) return;
-    onDeleteRecipe(selected.id)
+  const deleteRecipeFromEditor = (recipe: Recipe) => {
+    if (!window.confirm(`Delete "${recipe.title}"? This cannot be undone.`)) return;
+    onDeleteRecipe(recipe.id)
       .then(() => {
+        setEditor(null);
         setSelectedId(null);
-        setEditState(null);
       })
       .catch(console.error);
   };
@@ -347,42 +316,15 @@ export default function RecipesScreen({
     const stepLabel =
       activeStep == null ? "Start cooking" : activeStep >= selected.steps.length - 1 ? "Finish" : "Next step";
 
-    const canSaveEditing =
-      editingDraft != null &&
-      editingDraft.title.trim() !== "" &&
-      editingDraft.ingredients.some((ing) => ing.raw.trim() !== "");
-
     return (
       <>
         <div className="detail-actions">
-          {editingDraft ? (
-            <>
-              <button className="btn btn-ghost btn-sm" onClick={() => setEditState(null)} disabled={savingEdit}>
-                Cancel
-              </button>
-              <button className="btn btn-danger btn-sm" onClick={deleteCurrentRecipe} disabled={savingEdit}>
-                Delete
-              </button>
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={saveEditing}
-                disabled={!canSaveEditing || savingEdit}
-              >
-                {savingEdit ? "Saving…" : "Save"}
-              </button>
-            </>
-          ) : (
-            <button className="btn btn-ghost btn-sm" onClick={startEditing}>
-              <IconPencil size={14} />
-              Edit
-            </button>
-          )}
+          <button className="btn btn-ghost btn-sm" onClick={() => setEditor({ mode: "edit", recipe: selected })}>
+            <IconPencil size={14} />
+            Edit
+          </button>
         </div>
 
-        {editingDraft ? (
-          <EditRecipeForm draft={editingDraft} setDraft={setDraft} />
-        ) : (
-        <>
         {selected.imageUrl && <img className="sheet-hero" src={selected.imageUrl} alt="" />}
         <h2 className="sheet-title">{selected.title}</h2>
         <p className="sheet-sub">{selected.source}</p>
@@ -533,7 +475,7 @@ export default function RecipesScreen({
                 >
                   <span className="step-num">{i + 1}</span>
                   <span className="step-text">
-                    {stepSegments(step, selected.stepIngredients?.[i], selected, portions).map(
+                    {stepSegments(step, i, selected, portions).map(
                       (segment, j) =>
                         segment.isQty ? (
                           <span key={j} className="step-qty">
@@ -551,8 +493,6 @@ export default function RecipesScreen({
               {stepLabel} <span className="next-arrow" aria-hidden="true">&#8594;</span>
             </button>
           </>
-        )}
-        </>
         )}
       </>
     );
@@ -745,7 +685,7 @@ export default function RecipesScreen({
       {importOpen && (
         <Sheet onClose={() => setImportOpen(false)}>
           <h2 className="sheet-title">Add recipe</h2>
-          <p className="sheet-sub">Paste a link or the recipe text</p>
+          <p className="sheet-sub">Paste a link, the recipe text — or write your own</p>
 
           <div className="segmented">
             <button className={kind === "link" ? "active" : ""} onClick={() => setKind("link")}>
@@ -753,6 +693,9 @@ export default function RecipesScreen({
             </button>
             <button className={kind === "text" ? "active" : ""} onClick={() => setKind("text")}>
               Text
+            </button>
+            <button className={kind === "own" ? "active" : ""} onClick={() => setKind("own")}>
+              Own recipe
             </button>
           </div>
 
@@ -764,24 +707,54 @@ export default function RecipesScreen({
               value={value}
               onChange={(e) => setValue(e.target.value)}
             />
-          ) : (
+          ) : kind === "text" ? (
             <textarea
               className="import-area"
               placeholder="Paste the recipe text…"
               value={value}
               onChange={(e) => setValue(e.target.value)}
             />
+          ) : (
+            <div className="own-recipe-invite">
+              <p>
+                Type portions, ingredients and steps yourself — ingredient names autocomplete from
+                your pantry (unknown ones become items), and step amounts can carry formulas
+                ("X*0.4") or leftover amounts.
+              </p>
+              <button
+                className="btn btn-primary btn-block"
+                onClick={() => {
+                  setImportOpen(false);
+                  setValue("");
+                  setEditor({ mode: "new" });
+                }}
+              >
+                Open the recipe builder
+              </button>
+            </div>
           )}
 
-          <div className="sheet-actions">
-            <button className="btn btn-ghost" onClick={() => setImportOpen(false)}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" disabled={!value.trim() || busy} onClick={doImport}>
-              {busy ? "Importing…" : "Import"}
-            </button>
-          </div>
+          {kind !== "own" && (
+            <div className="sheet-actions">
+              <button className="btn btn-ghost" onClick={() => setImportOpen(false)}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" disabled={!value.trim() || busy} onClick={doImport}>
+                {busy ? "Importing…" : "Import"}
+              </button>
+            </div>
+          )}
         </Sheet>
+      )}
+
+      {editor && (
+        <RecipeEditor
+          items={items}
+          recipe={editor.mode === "edit" ? editor.recipe : null}
+          onClose={() => setEditor(null)}
+          onSave={saveEditor}
+          onDelete={editor.mode === "edit" ? () => deleteRecipeFromEditor(editor.recipe) : undefined}
+        />
       )}
 
       {settingsMenuOpen && (
@@ -917,118 +890,6 @@ function AltGroupCard({ rows, bucket, recipeId, onMatch, onSelect }: AltGroupCar
   );
 }
 
-/** Manual edit form: title, source and base portions, plus the ingredient
- *  and step lists with per-line remove buttons and add buttons. Every line
- *  is plain text; the backend re-parses ingredient lines on save. */
-function EditRecipeForm({
-  draft,
-  setDraft,
-}: {
-  draft: RecipeDraft;
-  setDraft: (updater: (d: RecipeDraft) => RecipeDraft) => void;
-}) {
-  const setIngredient = (index: number, raw: string) =>
-    setDraft((d) => ({
-      ...d,
-      ingredients: d.ingredients.map((ing, i) => (i === index ? { ...ing, raw } : ing)),
-    }));
-  const removeIngredient = (index: number) =>
-    setDraft((d) => ({ ...d, ingredients: d.ingredients.filter((_, i) => i !== index) }));
-  const setStep = (index: number, text: string) =>
-    setDraft((d) => ({ ...d, steps: d.steps.map((s, i) => (i === index ? text : s)) }));
-  const removeStep = (index: number) =>
-    setDraft((d) => ({ ...d, steps: d.steps.filter((_, i) => i !== index) }));
-
-  return (
-    <div className="edit-form">
-      <label className="edit-label" htmlFor="edit-title">Title</label>
-      <input
-        id="edit-title"
-        className="import-input"
-        value={draft.title}
-        onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
-      />
-
-      <label className="edit-label" htmlFor="edit-source">Source</label>
-      <input
-        id="edit-source"
-        className="import-input"
-        value={draft.source}
-        onChange={(e) => setDraft((d) => ({ ...d, source: e.target.value }))}
-      />
-
-      <label className="edit-label">Ingredient amounts are for</label>
-      <div className="qty-stepper">
-        <button
-          onClick={() => setDraft((d) => ({ ...d, basePortions: Math.max(1, d.basePortions - 1) }))}
-          aria-label="Fewer base portions"
-        >
-          <IconMinus size={18} />
-        </button>
-        <span className="value">{draft.basePortions} portions</span>
-        <button
-          onClick={() => setDraft((d) => ({ ...d, basePortions: d.basePortions + 1 }))}
-          aria-label="More base portions"
-        >
-          <IconPlus size={18} />
-        </button>
-      </div>
-
-      <label className="edit-label">Ingredients</label>
-      {draft.ingredients.map((ing, index) => (
-        <div className="edit-row" key={ing.id ?? `new-${index}`}>
-          <input
-            className="import-input edit-input"
-            value={ing.raw}
-            placeholder="e.g. 2 Zwiebeln"
-            onChange={(e) => setIngredient(index, e.target.value)}
-          />
-          <button
-            className="btn btn-ghost btn-sm edit-remove"
-            aria-label="Remove ingredient"
-            onClick={() => removeIngredient(index)}
-          >
-            <IconX size={14} />
-          </button>
-        </div>
-      ))}
-      <button
-        className="btn btn-ghost btn-sm edit-add"
-        onClick={() => setDraft((d) => ({ ...d, ingredients: [...d.ingredients, { raw: "" }] }))}
-      >
-        <IconPlus size={14} />
-        Add ingredient
-      </button>
-
-      <label className="edit-label">Steps</label>
-      {draft.steps.map((step, index) => (
-        <div className="edit-row" key={`step-${index}`}>
-          <textarea
-            className="import-area edit-input"
-            rows={2}
-            value={step}
-            placeholder="Describe this step…"
-            onChange={(e) => setStep(index, e.target.value)}
-          />
-          <button
-            className="btn btn-ghost btn-sm edit-remove"
-            aria-label="Remove step"
-            onClick={() => removeStep(index)}
-          >
-            <IconX size={14} />
-          </button>
-        </div>
-      ))}
-      <button
-        className="btn btn-ghost btn-sm edit-add"
-        onClick={() => setDraft((d) => ({ ...d, steps: [...d.steps, ""] }))}
-      >
-        <IconPlus size={14} />
-        Add step
-      </button>
-    </div>
-  );
-}
 
 function RecipeMeta({ recipe }: { recipe: Recipe }) {
   const chips: { label: string; icon?: boolean }[] = [];

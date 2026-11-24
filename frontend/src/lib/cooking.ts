@@ -1,4 +1,4 @@
-import type { Ingredient, Item, Recipe, StepLink } from "../types";
+import type { Ingredient, Item, Recipe } from "../types";
 import { isBinary, isInStock } from "./tracking";
 
 export function scaledAmount(ing: Ingredient, recipe: Recipe, portions: number): number | undefined {
@@ -161,24 +161,79 @@ export interface StepSegment {
   isQty?: boolean;
 }
 
+const FORMULA_SAFE_RE = /^[xX0-9+\-*/().,%\s]+$/;
+
+/** Evaluate a builder qty formula ("X*0.4", "X/2", "40% X") with X bound
+ *  to the ingredient's scaled total amount. Whitelisted characters only —
+ *  anything else is a display-less error, and the viewer shows the
+ *  computed result, never the formula. */
+export function evalQtyFormula(formula: string, x: number): number | undefined {
+  if (!formula.trim() || !FORMULA_SAFE_RE.test(formula)) return undefined;
+  let expr = formula.trim().replace(/\s+/g, "");
+  expr = expr.replace(/(\d+(?:\.\d+)?)%/g, "($1/100)"); // 40% X -> (40/100)*X
+  expr = expr.replace(/([0-9.)])[xX]/g, "$1*X"); // 0.4X -> 0.4*X
+  expr = expr.replace(/x/g, "X");
+  if (!/^[xX0-9+\-*/().]+$/.test(expr)) return undefined;
+  try {
+    const value = Function(`"use strict"; const X = ${x}; return (${expr});`)();
+    return typeof value === "number" && isFinite(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Mention display amounts per step, in text order: plain mentions show
+ *  the full scaled amount, formulas show (and consume) their result, and
+ *  leftover mentions show — and use up — what earlier uses of the same
+ *  ingredient have left. Earlier steps count, earlier mentions in the
+ *  same step count. */
+export function mentionAmounts(recipe: Recipe, portions: number): (number | undefined)[][] {
+  const consumed = new Map<string, number>();
+  return (recipe.stepIngredients ?? []).map((links) => {
+    const ordered = [...(links ?? [])].sort((a, b) => a.start - b.start);
+    return ordered.map((link) => {
+      const ing = recipe.ingredients.find((i) => i.id === link.ingredientId);
+      if (!ing || ing.amount == null) return undefined;
+      const total = scaledAmount(ing, recipe, portions);
+      if (total == null) return undefined;
+      const used = consumed.get(ing.id) ?? 0;
+      let value: number | undefined;
+      if (link.leftover) {
+        value = Math.max(0, Math.round((total - used) * 1000) / 1000);
+        consumed.set(ing.id, total); // "the rest" takes the rest
+      } else if (link.formula) {
+        value = evalQtyFormula(link.formula, total);
+        if (value == null) return undefined;
+        consumed.set(ing.id, used + Math.round(value * 1000) / 1000);
+      } else {
+        value = total;
+      }
+      return Math.round(value * 1000) / 1000;
+    });
+  });
+}
+
 /** Step text sliced at the recorded ingredient mentions, with a formatted
  *  "(qty)" segment behind each — recomputed from the portions on every
- *  render, so the stepper updates all quantities live. */
+ *  render, so the stepper updates all quantities live. Formula and
+ *  leftover mentions show their computed result only, never the formula. */
 export function stepSegments(
   step: string,
-  links: StepLink[] | undefined,
+  stepIndex: number,
   recipe: Recipe,
   portions: number
 ): StepSegment[] {
   const segments: StepSegment[] = [];
   let pos = 0;
-  const ordered = [...(links ?? [])].sort((a, b) => a.start - b.start);
-  for (const link of ordered) {
+  const links = [...(recipe.stepIngredients?.[stepIndex] ?? [])].sort((a, b) => a.start - b.start);
+  const amounts = mentionAmounts(recipe, portions)[stepIndex] ?? [];
+  const units = new Map(recipe.ingredients.map((i) => [i.id, i.unit]));
+  for (const [index, link] of links.entries()) {
     if (link.start < pos || link.start < 0 || link.end > step.length) continue;
-    const ing = recipe.ingredients.find((i) => i.id === link.ingredientId);
-    const amount = ing ? scaledAmount(ing, recipe, portions) : undefined;
     segments.push({ text: step.slice(pos, link.end) });
-    if (amount != null) segments.push({ text: ` (${formatQty(amount, ing?.unit)})`, isQty: true });
+    const shown = amounts[index];
+    if (shown != null)
+      segments.push({ text: ` (${formatQty(shown, units.get(link.ingredientId))})`, isQty: true });
     pos = link.end;
   }
   segments.push({ text: step.slice(pos) });
