@@ -30,6 +30,8 @@ interface PlanningScreenProps {
   items: Item[];
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  /** Placing a fill can shop picked optional ingredients — refresh. */
+  onShoppingListChange?: () => void;
 }
 
 function mondayOf(d: Date): string {
@@ -57,7 +59,7 @@ interface FillSheetState {
   mealId?: string;
 }
 
-export default function PlanningScreen({ recipes, items, theme, onToggleTheme }: PlanningScreenProps) {
+export default function PlanningScreen({ recipes, items, theme, onToggleTheme, onShoppingListChange }: PlanningScreenProps) {
   const [week, setWeek] = useState(() => mondayOf(new Date()));
   const [plan, setPlan] = useState<WeekPlan | null>(null);
   const [addMealDay, setAddMealDay] = useState<number | null>(null);
@@ -337,15 +339,18 @@ export default function PlanningScreen({ recipes, items, theme, onToggleTheme }:
           mealId={fillSheet.mealId}
           plan={plan}
           recipes={recipes}
-          onSave={async (mealId, portions, prep) => {
+          items={items}
+          onSave={async (mealId, portions, prep, optionalIngredientIds) => {
             const updated = await addPlanFill(mealId, {
               recipeId: fillSheet.drag.kind === "recipe" ? fillSheet.drag.id : undefined,
               preparedId: fillSheet.drag.kind === "prepared" ? fillSheet.drag.id : undefined,
               portions,
               prepMultiplier: prep,
+              optionalIngredientIds,
             });
             setPlan(updated);
             setFillSheet(null);
+            if ((optionalIngredientIds?.length ?? 0) > 0) onShoppingListChange?.();
           }}
           onClose={() => setFillSheet(null)}
         />
@@ -608,6 +613,7 @@ function FillSheet({
   mealId,
   plan,
   recipes,
+  items,
   onSave,
   onClose,
 }: {
@@ -615,13 +621,37 @@ function FillSheet({
   mealId?: string;
   plan: WeekPlan | null;
   recipes: Recipe[];
-  onSave: (mealId: string, portions: number, prep: number) => Promise<void>;
+  items: Item[];
+  onSave: (
+    mealId: string,
+    portions: number,
+    prep: number,
+    optionalIngredientIds: string[]
+  ) => Promise<void>;
   onClose: () => void;
 }) {
   const [target, setTarget] = useState<string | undefined>(mealId);
   const [portions, setPortions] = useState(1);
   const [prep, setPrep] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [optionalPicks, setOptionalPicks] = useState<Set<string>>(new Set());
+
+  const recipe = drag.kind === "recipe" ? recipes.find((r) => r.id === drag.id) : undefined;
+  const optionalIngredients = (recipe?.ingredients ?? []).filter((ing) => ing.optional);
+  const optionalStock = (ingredientId: string): boolean => {
+    const ing = optionalIngredients.find((i) => i.id === ingredientId);
+    if (!ing || !ing.itemId) return false;
+    const item = items.find((i) => i.id === ing.itemId);
+    if (!item) return false;
+    return item.trackingMode === "binary" ? item.quantity > 0 : (item.quantity ?? 0) > 0;
+  };
+  const toggleOptional = (id: string) =>
+    setOptionalPicks((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const label =
     drag.kind === "recipe"
@@ -675,6 +705,38 @@ function FillSheet({
               onStep={(d) => setPrep((v) => Math.max(0, v + d))}
             />
           )}
+          {drag.kind === "recipe" && optionalIngredients.length > 0 && (
+            <>
+              <p className="edit-label optional-picker-label">Optional ingredients</p>
+              <p className="sheet-sub optional-picker-sub">
+                Pick what to buy for this placement — only missing ones land on the shopping list.
+              </p>
+              <div className="chip-row optional-picker" role="group" aria-label="Optional ingredients">
+                {optionalIngredients.map((ing) => {
+                  const name = ing.itemId
+                    ? items.find((i) => i.id === ing.itemId)?.name ?? ing.raw
+                    : ing.raw;
+                  const inStock = optionalStock(ing.id);
+                  const picked = optionalPicks.has(ing.id);
+                  return (
+                    <button
+                      key={ing.id}
+                      className={picked ? "opt-chip picked" : `opt-chip${inStock ? " in-stock" : ""}`}
+                      onClick={() => toggleOptional(ing.id)}
+                      aria-pressed={picked}
+                      title={inStock ? "In stock — picking it does nothing" : "Not in stock"}
+                    >
+                      <span className="opt-check" aria-hidden="true">{picked ? "✓" : ""}</span>
+                      <span className="opt-name">{name}</span>
+                      <span className={inStock ? "opt-state ok" : "opt-state"}>
+                        {inStock ? "in stock" : "missing"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
           <div className="sheet-actions">
             <button
               className="btn btn-primary"
@@ -682,7 +744,7 @@ function FillSheet({
               onClick={async () => {
                 setSaving(true);
                 try {
-                  await onSave(target, portions, prep);
+                  await onSave(target, portions, prep, [...optionalPicks]);
                 } finally {
                   setSaving(false);
                 }

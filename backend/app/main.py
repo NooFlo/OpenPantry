@@ -138,12 +138,14 @@ class RecipeEditIngredientRequest(BaseModel):
 
 class ManualIngredientRequest(BaseModel):
     """One structured builder row: typed name, amount and unit (plus an
-    optional shared `alt_token` forming an "and/or" option group)."""
+    optional shared `alt_token` forming an "and/or" option group).
+    `optional` marks nice-to-have rows: never blocking, picked per plan."""
     id: str | None = None
     name: str
     amount: float | None = None
     unit: str | None = None
     alt_token: str | None = None
+    optional: bool = False
 
 
 class RecipeEditRequest(BaseModel):
@@ -1303,9 +1305,11 @@ def _builder_entry(edit, prior: dict | None) -> dict | None:
                 return {"raw": prior["raw"], "amount": prior.get("amount"), "unit": prior.get("unit"),
                         "item_id": prior.get("item_id"), "tracked": bool(prior["tracked"]),
                         "suggestion": prior.get("suggestion"), "concept_id": prior.get("concept_id"),
-                        "selected": bool(prior.get("selected"))}
+                        "selected": bool(prior.get("selected")),
+                        "optional": bool(edit.optional)}
     entry = _ingredient_entry({"raw": _compose_raw(name, amount, unit), "name": name,
                               "amount": amount, "unit": unit}, {}, deliberate=True)
+    entry["optional"] = bool(edit.optional)
     if entry is None:  # defensive: deliberate rows are never dropped
         entry = {"raw": _compose_raw(name, amount, unit), "amount": amount, "unit": unit,
                  "tracked": True, "suggestion": None}
@@ -2046,6 +2050,8 @@ class PlanFillRequest(BaseModel):
     person_id: str | None = None
     # persons who eat this meal; auto-attached if missing (whole-field drop)
     person_ids: list[str] = []
+    # optional recipe ingredients explicitly picked for the shopping list
+    optional_ingredient_ids: list[str] = []
 
 
 class PlanPreparedRequest(BaseModel):
@@ -2114,6 +2120,7 @@ def add_plan_fill(meal_id: str, body: PlanFillRequest):
                 prep_multiplier=body.prep_multiplier,
                 person_id=body.person_id,
                 person_ids=body.person_ids,
+                optional_ingredient_ids=body.optional_ingredient_ids,
             )
         )
     except LookupError as e:

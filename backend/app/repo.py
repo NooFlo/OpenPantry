@@ -734,7 +734,7 @@ def _ingredients_for(recipe_id: str) -> list[dict]:
     with get_db() as db:
         rows = db.execute(
             "SELECT id, raw, amount, unit, item_id, tracked, suggestion, alt_group, selected,"
-            " concept_id, substitute_kind, substitute_note"
+            " optional, concept_id, substitute_kind, substitute_note"
             " FROM ingredients WHERE recipe_id = ? ORDER BY rowid",
             (recipe_id,),
         ).fetchall()
@@ -742,6 +742,7 @@ def _ingredients_for(recipe_id: str) -> list[dict]:
     for r in rows:
         ing = dict(r)
         ing["selected"] = bool(ing["selected"])
+        ing["optional"] = bool(ing["optional"])
         out.append(ing)
     return out
 
@@ -763,11 +764,11 @@ def _insert_ingredients(db, recipe_id: str, ingredients: list[dict]):
                 ing.get("raw") or "", ing.get("concept_id"))
         db.execute(
             "INSERT INTO ingredients (id, recipe_id, raw, amount, unit, item_id, tracked, suggestion,"
-            " alt_group, selected, concept_id, substitute_kind, substitute_note, generic_name)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " alt_group, selected, optional, concept_id, substitute_kind, substitute_note, generic_name)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (new_id(), recipe_id, ing.get("raw", ""), ing.get("amount"), ing.get("unit"),
              ing.get("item_id"), 1 if ing.get("tracked", True) else 0, ing.get("suggestion"),
-             ing.get("alt_group"), 1 if ing.get("selected") else 0,
+             ing.get("alt_group"), 1 if ing.get("selected") else 0, 1 if ing.get("optional") else 0,
              ing.get("concept_id"), ing.get("substitute_kind"), ing.get("substitute_note"),
              ing.get("generic_name") or generic.strip()),
         )
@@ -1136,6 +1137,9 @@ def add_missing_to_shopping_list(recipe: dict, items_by_id: dict, portions: floa
             # carry is informational
             if not effective.get("tracked"):
                 continue
+            # optional rows are picked per week-plan placement, never here
+            if effective.get("optional"):
+                continue
             # anything goes on the list as long as it's quantifiable
             # (no measurable amount and no number in the raw line -> skip);
             # a picked alternative always buys its package, amount or not
@@ -1192,6 +1196,9 @@ def cook_recipe(recipe: dict, portions: float) -> list[dict]:
     with get_db() as db:
         seen_groups = set()
         for ing in recipe["ingredients"]:
+            # optional rows are nice-to-haves: cooking never consumes them
+            if ing.get("optional"):
+                continue
             if ing.get("alt_group"):
                 # cook deducts the picked option only ("rice or naan");
                 # an undecided group stays untouched

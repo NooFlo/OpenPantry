@@ -78,12 +78,23 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
   const [basePortions, setBasePortions] = useState(recipe?.basePortions ?? 4);
   const [rows, setRows] = useState<EditorRow[]>(() =>
     recipe
-      ? recipe.ingredients.map((ing) => ({
-          key: newKey(),
-          id: ing.id,
-          ...rowFromIngredient(ing, items),
-          altKey: ing.altGroup ?? null,
-        }))
+      ? recipe.ingredients
+          .filter((ing) => !ing.optional)
+          .map((ing) => ({
+            key: newKey(),
+            id: ing.id,
+            ...rowFromIngredient(ing, items),
+            altKey: ing.altGroup ?? null,
+          }))
+      : []
+  );
+  // optional rows: nice-to-haves, never required to cook, never shopped
+  // except when picked at week-plan placement
+  const [optionalRows, setOptionalRows] = useState<EditorRow[]>(() =>
+    recipe
+      ? recipe.ingredients
+          .filter((ing) => ing.optional)
+          .map((ing) => ({ key: newKey(), id: ing.id, ...rowFromIngredient(ing, items), altKey: null }))
       : []
   );
   const [steps, setSteps] = useState<EditorStep[]>(() =>
@@ -92,8 +103,14 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
   const [saving, setSaving] = useState(false);
 
   const mentionRows = useMemo(
-    () => rows.map((r) => ({ key: r.key, name: r.name, amount: r.amount, unit: r.unit })),
-    [rows]
+    () =>
+      [...rows, ...optionalRows].map((r) => ({
+        key: r.key,
+        name: r.name,
+        amount: r.amount,
+        unit: r.unit,
+      })),
+    [rows, optionalRows]
   );
 
   const namedCount = rows.filter((r) => r.name.trim()).length;
@@ -104,6 +121,12 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
   const removeRow = (key: string) => setRows((prev) => prev.filter((r) => r.key !== key));
   const updateRow = (key: string, patch: Partial<EditorRow>) =>
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const addOptionalRow = () =>
+    setOptionalRows((prev) => [...prev, { key: newKey(), name: "", amount: "", unit: "g", altKey: null }]);
+  const removeOptionalRow = (key: string) =>
+    setOptionalRows((prev) => prev.filter((r) => r.key !== key));
+  const updateOptionalRow = (key: string, patch: Partial<EditorRow>) =>
+    setOptionalRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
   /** "+ option": the row joins (or forms) an alternative group with a
    *  new blank option right below it — "rice or naan", pick-one. */
@@ -180,15 +203,26 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
         title: title.trim(),
         source: source.trim(),
         basePortions,
-        ingredients: rows
-          .filter((r) => r.name.trim())
-          .map((r) => ({
+        ingredients: [
+          ...rows.map((r) => ({
             id: r.id,
             name: r.name.trim(),
             amount: parseAmount(r.amount),
             unit: r.unit,
             altToken: r.altKey,
+            optional: false,
           })),
+          ...optionalRows
+            .filter((r) => r.name.trim())
+            .map((r) => ({
+              id: r.id,
+              name: r.name.trim(),
+              amount: parseAmount(r.amount),
+              unit: r.unit,
+              altToken: null,
+              optional: true,
+            })),
+        ].filter((r) => r.name !== ""),
         steps: steps.map((s) => s.text).filter((t) => t.trim() !== ""),
       });
       onClose();
@@ -198,8 +232,6 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
       setSaving(false);
     }
   };
-
-  const unitOptions = (unit: string) => [...UNIT_TOGGLE, ...(UNIT_TOGGLE.includes(unit) ? [] : [unit])];
 
   return (
     <div className="recipe-editor-overlay" role="dialog" aria-label={recipe ? "Edit recipe" : "Own recipe"}>
@@ -260,56 +292,40 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
           <label className="edit-label">Ingredients</label>
           <div className="recipe-editor-rows">
             {rows.map((row) => (
-              <div className={row.altKey ? "re-row alt" : "re-row"} key={row.key}>
-                {row.altKey && <span className="re-or" aria-hidden="true">or</span>}
-                <Autocomplete
-                  className="import-input edit-input"
-                  value={row.name}
-                  placeholder="Ingredient — pick from the pantry or type a new one"
-                  onChange={(value) => updateRow(row.key, { name: value })}
-                  suggestions={suggestionsFor(items, row.name)}
-                  onSelect={(s) => updateRow(row.key, { name: s.title })}
-                />
-                <input
-                  className="import-input re-amount"
-                  inputMode="decimal"
-                  placeholder="500"
-                  value={row.amount}
-                  onChange={(e) => updateRow(row.key, { amount: e.target.value })}
-                  aria-label={`Amount of ${row.name || "ingredient"}`}
-                />
-                <div className="segmented segmented-compact re-unit" role="group" aria-label="Unit">
-                  {unitOptions(row.unit).map((unit) => (
-                    <button
-                      key={unit}
-                      className={row.unit === unit ? "active" : ""}
-                      onClick={() => updateRow(row.key, { unit })}
-                      aria-pressed={row.unit === unit}
-                    >
-                      {unit}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => addOption(row.key)}
-                  title="Add an alternative option (and/or)"
-                >
-                  + option
-                </button>
-                <button
-                  className="btn btn-ghost btn-sm re-remove"
-                  aria-label="Remove ingredient"
-                  onClick={() => removeRow(row.key)}
-                >
-                  <IconX size={14} />
-                </button>
-              </div>
+              <IngredientEditorRow
+                key={row.key}
+                row={row}
+                items={items}
+                onUpdate={(patch) => updateRow(row.key, patch)}
+                onRemove={() => removeRow(row.key)}
+                onAddOption={() => addOption(row.key)}
+              />
             ))}
             <button className="btn btn-ghost btn-sm re-add" onClick={addRow}>
               <IconPlus size={14} />
               Add ingredient
             </button>
+          </div>
+
+          <label className="edit-label">Optional ingredients</label>
+          <div className="recipe-editor-rows">
+            {optionalRows.map((row) => (
+              <IngredientEditorRow
+                key={row.key}
+                row={row}
+                items={items}
+                onUpdate={(patch) => updateOptionalRow(row.key, patch)}
+                onRemove={() => removeOptionalRow(row.key)}
+              />
+            ))}
+            <button className="btn btn-ghost btn-sm re-add" onClick={addOptionalRow}>
+              <IconPlus size={14} />
+              Add optional ingredient
+            </button>
+            <p className="re-hint">
+              Nice-to-haves: never needed to cook the recipe — pick them when placing it in the
+              week plan and they go on the shopping list if not in stock.
+            </p>
           </div>
 
           <label className="edit-label">Steps</label>
@@ -381,6 +397,75 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+const unitOptions = (unit: string) => [...UNIT_TOGGLE, ...(UNIT_TOGGLE.includes(unit) ? [] : [unit])];
+
+/** One structured ingredient mask: pantry-autocompleted name, amount and
+ *  g/pcs toggle. Normal rows also offer "+ option" (alternative groups);
+ *  optional rows are flat. */
+function IngredientEditorRow({
+  row,
+  items,
+  onUpdate,
+  onRemove,
+  onAddOption,
+}: {
+  row: EditorRow;
+  items: Item[];
+  onUpdate: (patch: Partial<EditorRow>) => void;
+  onRemove: () => void;
+  onAddOption?: () => void;
+}) {
+  return (
+    <div className={row.altKey ? "re-row alt" : "re-row"}>
+      {row.altKey && <span className="re-or" aria-hidden="true">or</span>}
+      <Autocomplete
+        className="import-input edit-input"
+        value={row.name}
+        placeholder="Ingredient — pick from the pantry or type a new one"
+        onChange={(value) => onUpdate({ name: value })}
+        suggestions={suggestionsFor(items, row.name)}
+        onSelect={(s) => onUpdate({ name: s.title })}
+      />
+      <input
+        className="import-input re-amount"
+        inputMode="decimal"
+        placeholder="500"
+        value={row.amount}
+        onChange={(e) => onUpdate({ amount: e.target.value })}
+        aria-label={`Amount of ${row.name || "ingredient"}`}
+      />
+      <div className="segmented segmented-compact re-unit" role="group" aria-label="Unit">
+        {unitOptions(row.unit).map((unit) => (
+          <button
+            key={unit}
+            className={row.unit === unit ? "active" : ""}
+            onClick={() => onUpdate({ unit })}
+            aria-pressed={row.unit === unit}
+          >
+            {unit}
+          </button>
+        ))}
+      </div>
+      {onAddOption && (
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={onAddOption}
+          title="Add an alternative option (and/or)"
+        >
+          + option
+        </button>
+      )}
+      <button
+        className="btn btn-ghost btn-sm re-remove"
+        aria-label="Remove ingredient"
+        onClick={onRemove}
+      >
+        <IconX size={14} />
+      </button>
     </div>
   );
 }

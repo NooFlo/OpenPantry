@@ -441,7 +441,7 @@ export default function App() {
           />
         )}
         {tab === "plan" && settings.planningEnabled && (
-          <PlanningScreen recipes={recipes} items={items} theme={theme} onToggleTheme={toggleTheme} />
+          <PlanningScreen recipes={recipes} items={items} theme={theme} onToggleTheme={toggleTheme} onShoppingListChange={() => fetchShoppingList().then(setShoppingList).catch(console.error)} />
         )}
       </main>
       <TabBar active={tab} onChange={setTab} planningEnabled={settings.planningEnabled} />

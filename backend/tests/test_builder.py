@@ -224,3 +224,59 @@ def test_manual_create_validation(client):
         "title": "Namenslos", "base_portions": 2, "ingredients": [],
         "steps": [],
     }).status_code == 422
+
+
+def test_optional_rows_flagged_and_never_consumed_or_shopped(client):
+    """Optional rows: flagged, matched like any row, but cooking never
+    consumes them, add-missing never buys them, and a structured re-save
+    keeps the flag."""
+    recipe = client.post("/api/recipes/manual", json={
+        "title": "Schmückkuchen", "base_portions": 4,
+        "ingredients": [
+            {"name": "Mehl", "amount": 500, "unit": "g"},
+            {"name": "Essbare Blüten", "amount": 10, "unit": "g", "optional": True},
+        ],
+        "steps": ["Backen."],
+    }).json()
+    rows = {i["raw"]: i for i in recipe["ingredients"]}
+    opt = rows["10 g Essbare Blüten"]
+    assert opt["optional"] is True
+    assert rows["500 g Mehl"]["optional"] is False
+    assert opt["itemId"]  # unknown optional names still become items
+
+    # stocked optionals are not consumed by cooking
+    stocked = client.post(f"/api/items/{opt['itemId']}/restock", json={"amount": 2}).json()
+    client.post(f"/api/recipes/{recipe['id']}/cook", json={"portions": 4})
+    items = {i["id"]: i for i in client.get("/api/items").json()}
+    assert items[opt["itemId"]]["quantity"] == stocked["quantity"]  # untouched
+
+    # add-missing buys the required row's item, never the optional one
+    mehl_row = rows["500 g Mehl"]
+    client.delete(f"/api/items/{mehl_row['itemId']}")
+    result = client.post(f"/api/recipes/{recipe['id']}/add-missing", json={"portions": 4}).json()
+    assert not any(e["itemId"] == opt["itemId"] for e in result)
+
+    # a structured re-save keeps the optional flag
+    updated = client.patch(f"/api/recipes/{recipe['id']}", json={
+        "ingredients": [
+            {"id": mehl_row["id"], "name": "Mehl", "amount": 500, "unit": "g"},
+            {"id": opt["id"], "name": "Essbare Blüten", "amount": 10, "unit": "g", "optional": True},
+        ],
+        "steps": ["Backen."],
+    }).json()
+    kept = {i["raw"]: i for i in updated["ingredients"]}
+    assert kept["500 g Mehl"]["optional"] is False
+    assert kept["10 g Essbare Blüten"]["optional"] is True
+
+
+def test_optional_row_not_in_shopping_list_when_empty(client):
+    recipe = client.post("/api/recipes/manual", json={
+        "title": "Poussierprobe", "base_portions": 2,
+        "ingredients": [{"name": "Poussierstaub", "amount": 5, "unit": "g", "optional": True}],
+        "steps": [],
+    }).json()
+    opt = recipe["ingredients"][0]
+    assert opt["optional"] is True and opt["itemId"]
+    # the optional item is out of stock (quantity 0) — still never bought
+    result = client.post(f"/api/recipes/{recipe['id']}/add-missing", json={"portions": 2}).json()
+    assert not any(e["itemId"] == opt["itemId"] for e in result)

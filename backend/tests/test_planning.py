@@ -246,3 +246,47 @@ def test_plan_person_targeted_fills(client):
     assert batch["available"] == 1
     client.delete(f"/api/plan/meals/{meal['id']}")
     client.delete(f"/api/plan/prepared/{goulash['id']}")
+
+
+def test_optional_ingredients_pick_at_placement(client):
+    """Optional recipe rows: never a week requirement on their own, but
+    picked at placement they land on the shopping list — only when the
+    pantry doesn't already cover them."""
+    week = "2026-03-02"  # a Monday
+    # a recipe with one required row and two optional rows
+    recipe = client.post("/api/recipes/manual", json={
+        "title": "Optal-Curry", "base_portions": 4,
+        "ingredients": [
+            {"name": "Reisflakes", "amount": 400, "unit": "g"},
+            {"name": "Optalstreusal", "amount": 80, "unit": "g", "optional": True},
+            {"name": "Mandelhack", "amount": 50, "unit": "g", "optional": True},
+        ],
+        "steps": ["Köcheln."],
+    }).json()
+    rows = {i["raw"]: i for i in recipe["ingredients"]}
+    streusal = rows["80 g Optalstreusal"]
+    mandel = rows["50 g Mandelhack"]
+    list_before = {e["itemId"] for e in client.get("/api/shopping-list").json()}
+
+    # stock the mandel item so its pick is covered, leave streusal empty
+    client.post(f"/api/items/{mandel['itemId']}/restock", json={"amount": 500})
+
+    plan = client.get(f"/api/plan?week={week}").json()
+    meal = next(m for m in plan["meals"] if m["day"] == 0 and m["meal"] == "Lunch")
+
+    # place the recipe with both optional rows picked (4 of 4 portions)
+    client.post(f"/api/plan/meals/{meal['id']}/fills", json={
+        "recipe_id": recipe["id"], "portions": 4, "prep_multiplier": 0,
+        "optional_ingredient_ids": [streusal["id"], mandel["id"]],
+    })
+    list_after = {e["itemId"]: e for e in client.get("/api/shopping-list").json()}
+    # the empty optional item was bought…
+    assert streusal["itemId"] in list_after
+    assert list_after[streusal["itemId"]]["amount"] > 0
+    # …the stocked one was not
+    assert mandel["itemId"] not in list_after
+
+    # the week list on its own never accounts optional rows
+    client.delete(f"/api/shopping-list/{streusal['itemId']}")
+    week_list = client.get(f"/api/plan/{week}/shopping-list").json()
+    assert not any(e["name"] == "Optalstreusal" for e in week_list)

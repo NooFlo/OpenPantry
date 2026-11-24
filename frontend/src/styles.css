@@ -3034,3 +3034,91 @@ button.summary-card {
     display: none;
   }
 }
+
+/* ---------- optional ingredients ---------- */
+
+/* recipe detail: nice-to-have cards. In stock → the green ring, the same
+   signal a fully stocked recipe pick gets in the week planning. */
+.ing-card.optional {
+  opacity: 0.85;
+}
+
+.ing-card.optional.in-stock {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-soft);
+}
+
+.ing-pill.optional {
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.ing-group-header.optional .dot {
+  background: var(--text-3);
+}
+
+/* week planning: optional-ingredient picker in the fill sheet. In-stock
+   chips carry the green ring so in/missing is visible before picking. */
+.optional-picker-label {
+  margin-top: 14px;
+}
+
+.optional-picker-sub {
+  margin: 0 0 8px;
+}
+
+.optional-picker {
+  flex-wrap: wrap;
+}
+
+.opt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.opt-chip.in-stock {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-soft);
+  color: var(--text-1);
+}
+
+.opt-chip.picked {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(224, 122, 47, 0.12));
+  color: var(--text-1);
+}
+
+.opt-chip.picked.in-stock {
+  border-color: var(--ok);
+}
+
+.opt-check {
+  width: 14px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.opt-chip.in-stock .opt-check {
+  color: var(--ok);
+}
+
+.opt-name {
+  font-weight: 600;
+}
+
+.opt-state {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.opt-state.ok {
+  color: var(--ok);
+}

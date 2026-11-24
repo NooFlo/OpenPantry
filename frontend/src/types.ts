@@ -152,6 +152,9 @@ export interface Ingredient {
   altGroup?: string;
   /** the picked option of its group; only it is shopped/deducted */
   selected?: boolean;
+  /** nice-to-have row: never blocks cooking, shopped only when picked
+   *  at week-plan placement; green-ringed when in stock. */
+  optional?: boolean;
 }
 
 /** One unmatched recipe ingredient, aggregated across all recipes
@@ -220,14 +223,16 @@ export interface RecipeEditIngredient {
 }
 
 /** One structured row of the recipe builder: typed name, amount and
- *  unit (g/pcs toggle), plus an optional shared `alt_token` — rows with
- *  the same token form one pick-one "and/or" alternative group. */
+ *  unit (g/pcs toggle), plus an optional shared `altToken` — rows with
+ *  the same token form one pick-one "and/or" alternative group.
+ *  `optional` marks nice-to-have rows (never blocking, picked per plan). */
 export interface BuilderIngredient {
   id?: string;
   name: string;
   amount?: number | null;
   unit?: string | null;
   altToken?: string | null;
+  optional?: boolean;
 }
 
 /** Own-recipe creation payload ("Recipes → Add recipe → Own"). */

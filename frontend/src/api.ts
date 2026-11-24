@@ -156,6 +156,7 @@ export function editRecipe(recipeId: string, patch: RecipeEditPatch): Promise<Re
             amount: row.amount ?? null,
             unit: row.unit ?? null,
             alt_token: row.altToken ?? null,
+            optional: Boolean(row.optional),
           }
     );
   }
@@ -179,6 +180,7 @@ export function createManualRecipe(payload: ManualRecipePayload): Promise<Recipe
         amount: row.amount ?? null,
         unit: row.unit ?? null,
         alt_token: row.altToken ?? null,
+        optional: Boolean(row.optional),
       })),
       steps: payload.steps,
     }),
@@ -254,6 +256,8 @@ export function addPlanFill(
     prepMultiplier: number;
     personId?: string;
     personIds?: string[];
+    /** optional recipe ingredients picked for the shopping list */
+    optionalIngredientIds?: string[];
   }
 ): Promise<WeekPlan> {
   return request<WeekPlan>(`/plan/meals/${mealId}/fills`, {
@@ -265,6 +269,7 @@ export function addPlanFill(
       prep_multiplier: fill.prepMultiplier,
       person_id: fill.personId,
       person_ids: fill.personIds,
+      optional_ingredient_ids: fill.optionalIngredientIds ?? [],
     }),
   });
 }
