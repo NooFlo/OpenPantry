@@ -42,7 +42,14 @@ interface RecipesScreenProps {
   onAddMissing: (recipe: Recipe) => Promise<void>;
   onMatchIngredient: (recipeId: string, ingredientId: string, itemName: string) => void;
   onSelectIngredient: (recipeId: string, ingredientId: string) => void;
-  onSaveRecipeEdit: (recipeId: string, patch: RecipeEditPatch) => Promise<unknown>;
+  /** Structured builder save (edit): App persists, then uploads/removes the
+   *  picked photo, then syncs the recipes state from the final payload. */
+  onSaveRecipeEdit: (
+    recipeId: string,
+    patch: RecipeEditPatch,
+    image?: { blob: Blob; type: string } | undefined,
+    imageRemoved?: boolean
+  ) => Promise<unknown>;
   onDeleteRecipe: (recipeId: string) => Promise<unknown>;
   /** Star / un-star a recipe; App state updates optimistically. */
   onToggleFavorite: (recipeId: string, favorite: boolean) => void;
@@ -191,13 +198,18 @@ export default function RecipesScreen({
   const saveEditor = async (payload: RecipeEditorPayload) => {
     if (!editor) return;
     if (editor.mode === "edit") {
-      await onSaveRecipeEdit(editor.recipe.id, {
-        title: payload.title,
-        source: payload.source,
-        base_portions: payload.basePortions,
-        ingredients: payload.ingredients,
-        steps: payload.steps,
-      });
+      await onSaveRecipeEdit(
+        editor.recipe.id,
+        {
+          title: payload.title,
+          source: payload.source,
+          base_portions: payload.basePortions,
+          ingredients: payload.ingredients,
+          steps: payload.steps,
+        },
+        payload.image,
+        payload.imageRemoved
+      );
     } else {
       await onCreateOwnRecipe(payload);
     }

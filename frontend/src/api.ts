@@ -198,6 +198,23 @@ export function deleteRecipe(recipeId: string): Promise<{ deleted: boolean }> {
   return request<{ deleted: boolean }>(`/recipes/${recipeId}`, { method: "DELETE" });
 }
 
+/** Upload a recipe photo ("Take photo" in the builder). The body is the
+ *  raw (already downscaled) image blob. */
+export async function uploadRecipeImage(recipeId: string, blob: Blob, contentType: string): Promise<Recipe> {
+  const response = await fetch(BASE + `/recipes/${recipeId}/image`, {
+    method: "POST",
+    headers: { "Content-Type": contentType || "image/jpeg" },
+    body: blob,
+  });
+  if (!response.ok) throw new Error(`image upload -> ${response.status}`);
+  return response.json();
+}
+
+/** Remove a recipe's local photo (keeping web-imported ones untouched server-side). */
+export function deleteRecipeImage(recipeId: string): Promise<Recipe> {
+  return request<Recipe>(`/recipes/${recipeId}/image`, { method: "DELETE" });
+}
+
 export function fetchSettings(): Promise<Settings> {
   return request<Settings>("/settings");
 }

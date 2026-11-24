@@ -280,3 +280,64 @@ def test_optional_row_not_in_shopping_list_when_empty(client):
     # the optional item is out of stock (quantity 0) — still never bought
     result = client.post(f"/api/recipes/{recipe['id']}/add-missing", json={"portions": 2}).json()
     assert not any(e["itemId"] == opt["itemId"] for e in result)
+
+
+# a 1x1 red PNG — the smallest valid picture to exercise upload endpoints
+import zlib
+
+
+def _tiny_png() -> bytes:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + tag + data + (zlib.crc32(tag + data) & 0xFFFFFFFF).to_bytes(4, "big")
+
+    ihdr = chunk(b"IHDR", (1).to_bytes(4, "big") + (1).to_bytes(4, "big") + b"\x08\x02\x00\x00\x00")
+    idat = chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+    return b"\x89PNG\r\n\x1a\n" + ihdr + idat + chunk(b"IEND", b"")
+
+
+def test_recipe_image_upload_serve_replace_and_remove(client):
+    recipe = client.post("/api/recipes/manual", json={
+        "title": "Bilderkuchen", "base_portions": 2,
+        "ingredients": [{"name": "Mehlzeile"}], "steps": [],
+    }).json()
+    rid = recipe["id"]
+
+    # not an image
+    bad = client.post(f"/api/recipes/{rid}/image", content=b"nope",
+                      headers={"Content-Type": "text/plain"})
+    assert bad.status_code == 415
+
+    # upload
+    up = client.post(f"/api/recipes/{rid}/image", content=_tiny_png(),
+                     headers={"Content-Type": "image/png"})
+    assert up.status_code == 200
+    updated = up.json()
+    assert updated["imageUrl"].startswith("/api/recipe-images/")
+    first_file = updated["imageUrl"].rsplit("/", 1)[1]
+    assert first_file.endswith(".png")
+
+    # the stored, relative URL is served back
+    served = client.get(updated["imageUrl"])
+    assert served.status_code == 200
+    assert served.content == _tiny_png()
+
+    # replacing swaps the file
+    second = client.post(f"/api/recipes/{rid}/image", content=_tiny_png(),
+                         headers={"Content-Type": "image/png"}).json()
+    second_file = second["imageUrl"].rsplit("/", 1)[1]
+    assert second_file != first_file
+    assert client.get("/api/recipe-images/" + first_file).status_code == 404
+
+    # unknown image files are not reachable by path games
+    assert client.get("/api/recipe-images/..%2Fpantry.db").status_code in (404, 422)
+
+    # removing clears the url and deletes the file
+    cleared = client.delete(f"/api/recipes/{rid}/image").json()
+    assert cleared["imageUrl"] is None
+    assert client.get("/api/recipe-images/" + second_file).status_code == 404
+
+    # deleting the recipe cleans up its local file
+    up = client.post(f"/api/recipes/{rid}/image", content=_tiny_png(),
+                     headers={"Content-Type": "image/png"}).json()
+    assert client.delete(f"/api/recipes/{rid}").status_code == 200
+    assert client.get(up["imageUrl"]).status_code == 404

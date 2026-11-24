@@ -3122,3 +3122,47 @@ button.summary-card {
 .opt-state.ok {
   color: var(--ok);
 }
+
+/* recipe builder: picture block (take photo / upload) */
+.re-photo {
+  margin-bottom: 4px;
+}
+
+.re-photo-preview {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 320px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.re-photo-preview img {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+}
+
+.re-photo-remove {
+  align-self: flex-end;
+  margin: 6px;
+}
+
+.re-photo-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border: 1.5px dashed var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.re-photo-hint {
+  font-size: 12px;
+  color: var(--text-3);
+}

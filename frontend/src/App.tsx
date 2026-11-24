@@ -7,6 +7,7 @@ import {
   consumeItem,
   deleteItem,
   deleteRecipe,
+  deleteRecipeImage,
   editRecipe,
   assignBarcode,
   discardPendingBarcode,
@@ -30,6 +31,7 @@ import {
   removeFromShoppingList,
   removeItemBarcode,
   restockItem,
+  uploadRecipeImage,
   selectRecipeIngredient,
   setRecipeFavorite,
   updateItem,
@@ -327,21 +329,34 @@ export default function App() {
     await mergeMissing(key, created.id, payload.name);
   };
 
-  const saveRecipeEdit = (recipeId: string, patch: RecipeEditPatch) =>
-    editRecipe(recipeId, patch).then((updated) => {
+  const saveRecipeEdit = (
+    recipeId: string,
+    patch: RecipeEditPatch,
+    image?: { blob: Blob; type: string } | undefined,
+    imageRemoved?: boolean
+  ) =>
+    editRecipe(recipeId, patch).then(async (updated) => {
+      // the builder's photo (picked or removed) is applied right after the
+      // structured save — one round trip per save, state synced from the
+      // final recipe payload
+      if (image) updated = await uploadRecipeImage(recipeId, image.blob, image.type);
+      else if (imageRemoved && updated.imageUrl) updated = await deleteRecipeImage(recipeId);
       setRecipes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
       // the structured builder path can create pantry items for unknown
       // ingredient names — pull the fresh list when ingredient rows were saved
       if (patch.ingredients) {
         fetchItems().then(setItems).catch(console.error);
       }
+      return updated;
     });
 
   /** Own-recipe builder save (creation): new recipes join the list, and
    *  any unknown ingredient names came back as fresh pantry items. */
-  const createOwnRecipe = (payload: ManualRecipePayload) =>
-    createManualRecipe(payload).then((created) => {
-      setRecipes((prev) => [created, ...prev]);
+  const createOwnRecipe = (payload: ManualRecipePayload & { image?: { blob: Blob; type: string } | undefined; imageRemoved?: boolean }) =>
+    createManualRecipe(payload).then(async (created) => {
+      let final = created;
+      if (payload.image) final = await uploadRecipeImage(created.id, payload.image.blob, payload.image.type);
+      setRecipes((prev) => [final, ...prev]);
       return fetchItems().then(setItems);
     });
 
