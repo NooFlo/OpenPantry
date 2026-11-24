@@ -3166,3 +3166,71 @@ button.summary-card {
   font-size: 12px;
   color: var(--text-3);
 }
+
+/* fill sheet: required-ingredient glance */
+.fill-prep-summary {
+  margin: 0 0 4px;
+  color: var(--accent);
+}
+
+.fill-ings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.fill-ing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1.5px solid transparent;
+  background: var(--surface);
+}
+
+.fill-ing.ok {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-soft);
+}
+
+.fill-ing.missing {
+  opacity: 0.72;
+}
+
+.fill-ing-name {
+  font-weight: 600;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fill-ing-qty {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.fill-ing-state {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.fill-ing.ok .fill-ing-state {
+  color: var(--ok);
+}
+
+.fill-ing-dot {
+  width: 16px;
+}
+
+.fill-alt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.alt-state.wide {
+  width: auto;
+}
