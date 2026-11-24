@@ -224,7 +224,7 @@ export default function RecipesScreen({
       const req = scaledAmount(ing, selected, portions);
       let state: RowState = "staple";
       let missing = 0;
-      if (ing.tracked) {
+      if (ing.tracked && !ing.optional) {
         if (!item) state = "unmapped";
         else if (ingredientInStock(ing, selected, portions, item)) state = "ok";
         else {
@@ -243,6 +243,8 @@ export default function RecipesScreen({
     const units: Unit[] = [];
     const seenGroups = new Set<string>();
     selected.ingredients.forEach((ing, index) => {
+      // optional rows render in their own section, never in these buckets
+      if (ing.optional) return;
       if (ing.altGroup) {
         if (seenGroups.has(ing.altGroup)) return;
         seenGroups.add(ing.altGroup);
@@ -461,6 +463,42 @@ export default function RecipesScreen({
                 <div className="ing-status always">always in stock</div>
               </div>
             ))}
+
+            {selected.ingredients.some((ing) => ing.optional) && (() => {
+              // nice-to-have rows: never needed to cook, never counted in
+              // the pantry check above. In stock → green ring around the
+              // card; just decorative otherwise.
+              const optionals = selected.ingredients.filter((ing) => ing.optional);
+              return (
+                <>
+                  <div className="ing-group-header optional">
+                    <span className="dot" aria-hidden="true" />
+                    Optional &middot; {optionals.length}
+                  </div>
+                  {optionals.map((ing) => {
+                    const item = ing.itemId ? items.find((i) => i.id === ing.itemId) : undefined;
+                    const req = scaledAmount(ing, selected, portions);
+                    const inStock = item != null && (!ing.tracked || ingredientInStock(ing, selected, portions, item));
+                    return (
+                      <div key={ing.id} className={inStock ? "ing-card optional in-stock" : "ing-card optional"}>
+                        <span className={inStock ? "ing-check-circle" : "ing-icon"} aria-hidden="true">
+                          {inStock ? <IconCheck size={12} /> : "○"}
+                        </span>
+                        <div className="ing-main">
+                          <div className="ing-name">{item ? item.name : baseIngredientName(ing.raw)}</div>
+                          {req != null && (
+                            <div className="ing-sub">
+                              {inStock ? "in stock" : `nice to have ${formatQty(req, ing.unit)}`}
+                            </div>
+                          )}
+                        </div>
+                        <div className={inStock ? "ing-pill ok" : "ing-pill optional"}>optional</div>
+                      </div>
+                    );
+                  })}
+                </>
+              );
+            })()}
           </>
         ) : (
           <>

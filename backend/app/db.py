@@ -235,6 +235,10 @@ def init_db():
             db.execute("ALTER TABLE ingredients ADD COLUMN alt_group TEXT")
         if "selected" not in columns:
             db.execute("ALTER TABLE ingredients ADD COLUMN selected INTEGER NOT NULL DEFAULT 0")
+        # nice-to-have rows ("garnish"): never block cooking, never shopped
+        # automatically — they are picked per week-plan placement instead
+        if "optional" not in columns:
+            db.execute("ALTER TABLE ingredients ADD COLUMN optional INTEGER NOT NULL DEFAULT 0")
         recipe_columns = {row["name"] for row in db.execute("PRAGMA table_info(recipes)")}
         additions = {
             "prep_minutes": "REAL",

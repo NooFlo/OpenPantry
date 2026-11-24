@@ -43,7 +43,7 @@ export function maxPortions(recipe: Recipe, items: Item[]): number {
   let max = Infinity;
   const seenGroups = new Set<string>();
   for (const ing of recipe.ingredients) {
-    if (!ing.tracked) continue;
+    if (!ing.tracked || ing.optional) continue;
     if (ing.altGroup) {
       if (seenGroups.has(ing.altGroup)) continue;
       seenGroups.add(ing.altGroup);
@@ -87,7 +87,7 @@ export function missingCount(recipe: Recipe, items: Item[], portions: number): n
   const seen = new Set<string>();
   let count = 0;
   for (const ing of recipe.ingredients) {
-    if (!ing.tracked) continue;
+    if (!ing.tracked || ing.optional) continue;
     const key = ing.altGroup ?? ing.id;
     if (seen.has(key)) continue;
     seen.add(key);

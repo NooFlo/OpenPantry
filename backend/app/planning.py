@@ -258,6 +258,54 @@ def remove_meal(meal_id: str) -> dict:
     return plan_payload(week)
 
 
+def _shopping_list_add(db, item: dict, requirement: float) -> bool:
+    """One item requirement -> one shopping list line (aggregated with an
+    existing row, rounded up to whole packages). Skipped when the item
+    covers the requirement from current stock. Returns True when a line
+    was added or increased."""
+    if item["tracking_mode"] == "binary":
+        if item["quantity"] > 0:
+            return False
+        add = item["buy_amount"] or item["package_size"] or 1
+    else:
+        missing = requirement - item["quantity"]
+        if missing <= 1e-9:
+            return False
+        package = item["package_size"] or 1
+        add = round(-(-missing // package) * package, 3)
+    row = db.execute("SELECT 1 FROM shopping_list WHERE item_id = ?", (item["id"],)).fetchone()
+    if row:
+        db.execute("UPDATE shopping_list SET amount = amount + ? WHERE item_id = ?",
+                   (add, item["id"]))
+    else:
+        db.execute("INSERT INTO shopping_list (item_id, name, amount, unit) VALUES (?, ?, ?, ?)",
+                   (item["id"], item["name"], add, item["unit"]))
+    return True
+
+
+def _add_optional_picks(db, recipe: dict, portions: float, prep: float,
+                         ingredient_ids: list[str] | None) -> None:
+    """Optional ingredients picked at placement: their requirement scales
+    with the fill's portions (+ Food Prep portions) like every week
+    requirement — but they only ever enter the shopping list through this
+    explicit choice, and only when not covered by stock."""
+    wanted = {gid for gid in (ingredient_ids or []) if gid}
+    if not wanted:
+        return
+    base = recipe["base_portions"] or 1
+    scale = (max(1, round(portions)) + max(0, round(prep))) / base
+    for ing in recipe["ingredients"]:
+        if not ing.get("optional") or ing["id"] not in wanted:
+            continue
+        if not ing.get("item_id"):
+            continue  # not pantry-matched: nothing to shop
+        item = db.execute("SELECT * FROM items WHERE id = ?", (ing["item_id"],)).fetchone()
+        if not item:
+            continue
+        requirement = round(_ingredient_amount(ing) * scale, 3)
+        _shopping_list_add(db, dict(item), requirement)
+
+
 def add_fill(
     meal_id: str,
     recipe_id: str | None = None,
@@ -266,6 +314,7 @@ def add_fill(
     prep_multiplier: float = 0,
     person_id: str | None = None,
     person_ids: list[str] | None = None,
+    optional_ingredient_ids: list[str] | None = None,
 ) -> dict:
     """Add a fill to a meal. `person_ids` are attached to the meal (who eats
     it, if not linked yet); `person_id` additionally tags the fill itself, for
@@ -312,6 +361,7 @@ def add_fill(
                 " VALUES (?, ?, ?, ?, ?, ?)",
                 (new_id(), meal_id, recipe_id, person_id, max(1, round(portions)), prep),
             )
+            _add_optional_picks(db, recipe, portions, prep, optional_ingredient_ids)
     return plan_payload(week)
 
 
@@ -393,6 +443,10 @@ def week_shopping_list(week_start: str) -> list[dict]:
         scale = (total["portions"] + total["prep"]) / base
         seen_groups = set()
         for ing in recipe["ingredients"]:
+            # optional rows only enter the list when explicitly picked at
+            # placement time — never as a week requirement
+            if ing.get("optional"):
+                continue
             if ing.get("alt_group"):
                 if ing["alt_group"] in seen_groups or not ing.get("selected"):
                     continue

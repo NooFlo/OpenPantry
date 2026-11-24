@@ -31,6 +31,7 @@ def committed_by_item() -> dict[str, float]:
             JOIN recipes r ON r.id = f.recipe_id
             JOIN ingredients ri ON ri.recipe_id = r.id
             WHERE ri.tracked = 1 AND ri.amount IS NOT NULL AND ri.item_id IS NOT NULL
+              AND ri.optional = 0
             GROUP BY ri.item_id
             """
         ).fetchall()
