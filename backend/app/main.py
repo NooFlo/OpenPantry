@@ -130,16 +130,37 @@ class MissingMergeRequest(BaseModel):
 
 
 class RecipeEditIngredientRequest(BaseModel):
+    """Legacy plain-text edit line. `raw` is required; a line without one
+    is a rejected request."""
     id: str | None = None
     raw: str
+
+
+class ManualIngredientRequest(BaseModel):
+    """One structured builder row: typed name, amount and unit (plus an
+    optional shared `alt_token` forming an "and/or" option group)."""
+    id: str | None = None
+    name: str
+    amount: float | None = None
+    unit: str | None = None
+    alt_token: str | None = None
 
 
 class RecipeEditRequest(BaseModel):
     title: str | None = None
     source: str | None = None
     base_portions: float | None = None
-    ingredients: list[RecipeEditIngredientRequest] | None = None
+    ingredients: list[RecipeEditIngredientRequest] | list[ManualIngredientRequest] | None = None
     steps: list[str] | None = None
+
+
+class ManualRecipeRequest(BaseModel):
+    """Own-recipe builder: every field structured, no LLM in the loop."""
+    title: str
+    source: str | None = None
+    base_portions: float = 4
+    ingredients: list[ManualIngredientRequest]
+    steps: list[str] = []
 
 
 class RecipeFavoriteRequest(BaseModel):
@@ -827,7 +848,7 @@ ALWAYS_AVAILABLE = {"water", "wasser"}
 
 
 def _ingredient_entry(ing: dict, canon: dict[str, str], items: list | None = None,
-                     ctx: dict | None = None) -> dict | None:
+                     ctx: dict | None = None, deliberate: bool = False) -> dict | None:
     """One imported ingredient line -> its pantry row.
 
     Junk (equipment, page noise) is dropped by returning None; references
@@ -837,10 +858,14 @@ def _ingredient_entry(ing: dict, canon: dict[str, str], items: list | None = Non
     identity -> auto-matched item, in stock variants/blends/siblings ->
     one-tap suggestion with kind + note, known-but-missing concept -> the
     German buy name, unknown -> the cleaned name (create-on-tap fallback).
+
+    DELIBERATE (recipe builder): the name was typed into a mask on
+    purpose, so junk and prepared-reference filters are skipped — only
+    staples (water) stay untracked.
     """
     name = extract.base_ingredient_name(ing["name"])
     name = (canon.get(name, name) or name).strip()
-    if catalog.junk_class(name):
+    if not deliberate and catalog.junk_class(name):
         return None
     # sizes stuck to the name ("2.5cm piece fresh ginger") are quantities:
     # resolve the plain food, the raw keeps its wording until a merge
@@ -850,7 +875,10 @@ def _ingredient_entry(ing: dict, canon: dict[str, str], items: list | None = Non
              "tracked": True, "suggestion": None}
     if ing.get("alt_group"):
         entry["alt_group"] = ing["alt_group"]
-    if catalog.is_prepared_reference(ing.get("raw") or "", name) or name.lower() in ALWAYS_AVAILABLE:
+    if not deliberate and catalog.is_prepared_reference(ing.get("raw") or "", name):
+        entry["tracked"] = False
+        return entry
+    if name.lower() in ALWAYS_AVAILABLE:
         entry["tracked"] = False
         return entry
     items = items if items is not None else repo.list_items()
@@ -1005,12 +1033,20 @@ def _align_amount_to_item(entry: dict, item: dict) -> dict:
                 entry["amount"] = None
                 entry["unit"] = None
             else:
-                entry["amount"] = max(1, round(amount * grams / weight))
+                grams = amount * (1000.0 if unit == "kg" else 1.0)
+                entry["amount"] = max(1, round(grams / weight))
                 entry["unit"] = "pcs"
         return entry
     factor = {"g": {"kg": 0.001}, "kg": {"g": 1000.0},
               "ml": {"l": 0.001}, "l": {"ml": 1000.0}}
-    entry["amount"] = amount * factor.get(unit, {}).get(item_unit, 1.0)
+    conv = factor.get(unit, {}).get(item_unit)
+    entry["amount"] = amount * conv if conv else amount
+    # when the number moved into the item's unit (g -> kg), the label must
+    # follow it — or displays and the builder round-trip read "0.8 g" for
+    # "800 g". Household words (EL, Prise…) keep their unit as-is: their
+    # counts never convert into the item's unit.
+    if conv:
+        entry["unit"] = item_unit
     return entry
 
 
@@ -1220,15 +1256,243 @@ def _edited_ingredients(recipe: dict, edits: list) -> list[dict]:
     return entries
 
 
+# ------------------------------------------------------------- recipe builder
+# The own-recipe editor works structurally: typed ingredient fields instead
+# of parsed raw lines, and step mentions recognized deterministically from
+# the brackets it baked itself — no LLM anywhere in the loop.
+
+def _normalize_builder_unit(unit: str | None) -> str | None:
+    text = (unit or "").strip().lower()
+    return extract.UNIT_ALIASES.get(text, text) or None
+
+
+def _compose_raw(name: str, amount: float | None, unit: str | None) -> str:
+    """Builder fields -> the stored raw line. Pieces are phrased like a
+    hand-written recipe ("2 Zwiebeln"): both base-name parsers strip the
+    count, but neither strips a "pcs" token. Metric units stay explicit
+    ("500 g Mehl")."""
+    if amount is None:
+        return name
+    if (unit or "pcs") == "pcs":
+        return f"{amount:g} {name}"
+    return f"{amount:g} {unit} {name}".strip()
+
+
+def _builder_entry(edit, prior: dict | None) -> dict | None:
+    """One builder row -> its pantry entry.
+
+    Rows whose name, amount and unit round-trip unchanged keep their
+    existing raw wording and match (preparation hints like "(gekocht)"
+    survive the editor). Rows the cascade can't place at all become new
+    pantry items, so a product/barcode can be attached to them later."""
+    name = extract.strip_markdown((edit.name or "").strip())
+    if not name:
+        return None
+    unit = _normalize_builder_unit(edit.unit)
+    amount = edit.amount if isinstance(edit.amount, (int, float)) and edit.amount > 0 else None
+    if prior is not None:
+        prior_name = extract.base_ingredient_name(prior["raw"]).strip().lower()
+        # a row is unchanged when name, amount and unit round-trip; rows
+        # degraded to unquantified (no piece weight, no amount) count as
+        # unchanged on the name alone, so their raw wording survives
+        both_unquantified = prior.get("amount") is None and amount is None
+        same_fields = (prior.get("amount") == amount
+                       and _normalize_builder_unit(prior.get("unit")) == unit)
+        if both_unquantified or same_fields:
+            if prior_name == name.lower():
+                return {"raw": prior["raw"], "amount": prior.get("amount"), "unit": prior.get("unit"),
+                        "item_id": prior.get("item_id"), "tracked": bool(prior["tracked"]),
+                        "suggestion": prior.get("suggestion"), "concept_id": prior.get("concept_id"),
+                        "selected": bool(prior.get("selected"))}
+    entry = _ingredient_entry({"raw": _compose_raw(name, amount, unit), "name": name,
+                              "amount": amount, "unit": unit}, {}, deliberate=True)
+    if entry is None:  # defensive: deliberate rows are never dropped
+        entry = {"raw": _compose_raw(name, amount, unit), "amount": amount, "unit": unit,
+                 "tracked": True, "suggestion": None}
+    if entry.get("tracked") and not entry.get("item_id"):
+        suggestion = (entry.get("suggestion") or "").strip().lower()
+        if not suggestion or suggestion == name.lower():
+            # unknown to the pantry AND the catalog (the cascade's
+            # "cleaned name" suggestion is the typed name itself): create
+            # the item so it can be stocked and matched with a product
+            # or barcode later. A real cascade suggestion (buy name,
+            # in-stock sibling…) stays a one-tap suggestion.
+            item = repo.create_item(name=name,
+                                    unit=unit if unit in ("g", "kg", "ml", "l") else "pcs",
+                                    tracking_mode="binary")
+            entry["item_id"] = item["id"]
+            entry.pop("suggestion", None)
+            if item.get("concept_id"):
+                entry["concept_id"] = item["concept_id"]
+    return entry
+
+
+def _builder_ingredients(recipe: dict | None, edits: list) -> list[dict]:
+    olds = {i["id"]: i for i in (recipe["ingredients"] if recipe else [])}
+    pairs: list[tuple[object, dict]] = []
+    for edit in edits:
+        entry = _builder_entry(edit, olds.get(edit.id) if edit.id else None)
+        if entry is not None:
+            pairs.append((edit, entry))
+    # shared alt tokens -> pick-one "rice or naan" groups; groups that
+    # lost options dissolve back into plain rows
+    token_counts: dict[str, int] = {}
+    for edit, _ in pairs:
+        if edit.alt_token:
+            token_counts[edit.alt_token] = token_counts.get(edit.alt_token, 0) + 1
+    group_ids: dict[str, str] = {}
+    picked: set[str] = set()
+    entries: list[dict] = []
+    for edit, entry in pairs:
+        token = edit.alt_token if edit.alt_token and token_counts.get(edit.alt_token, 0) >= 2 else None
+        if token and token not in group_ids:
+            group_ids[token] = repo.new_id()
+        if token:
+            entry["alt_group"] = group_ids[token]
+            if "selected" not in entry:
+                # rebuilt groups default their first option to the pick
+                entry["selected"] = token not in picked
+            if entry.get("selected"):
+                picked.add(token)
+        else:
+            entry.pop("selected", None)
+            entry.pop("alt_group", None)
+        entries.append(entry)
+    return entries
+
+
+# bracket right behind an ingredient mention; content = a scaled qty
+# ("500 g"), an X formula ("X*0.4") or the leftover marker ("rest").
+# No ^ anchor: it is matched at a position, where ^ would not hold.
+BUILDER_BRACKET_RE = re.compile(r" {0,2}\(([^)]{1,24})\)")
+BUILDER_FORMULA_RE = re.compile(r"^[xX0-9+\-*/().,%\s]+$")
+BUILDER_QTY_RE = re.compile(r"^\d+(?:[.,]\d+)?\s*[a-zäöüß.]{0,10}$")
+LEFTOVER_WORDS = {"rest", "leftover", "übrig", "remainder"}
+
+
+def _bracket_kind(content: str):
+    """Bracket content -> ("formula", text) | ("leftover", None) |
+    ("qty", None) | None (anything else is plain text and stays)."""
+    text = content.strip()
+    low = text.lower()
+    if low in LEFTOVER_WORDS:
+        return ("leftover", None)
+    if "x" in low:
+        return ("formula", text.replace(" ", "")) if BUILDER_FORMULA_RE.match(text) else None
+    return ("qty", None) if BUILDER_QTY_RE.match(low) else None
+
+
+def _parse_builder_mentions(steps: list[str], ingredients: list[dict]) -> tuple[list[str], list[dict]]:
+    """Steps as typed in the builder: an ingredient name directly followed
+    by a qty bracket ("Add potatos (500 g)") is a mention. The bracket is
+    stripped from the stored text — the viewer renders the live amount
+    itself and never the formula."""
+    names: list[tuple[int, str]] = []
+    for idx, ing in enumerate(ingredients):
+        base = extract.base_ingredient_name(ing.get("raw") or "").strip()
+        if base:
+            names.append((idx, base))
+    names.sort(key=lambda p: len(p[1]), reverse=True)
+    cleaned_steps: list[str] = []
+    links: list[dict] = []
+    for step_index, step in enumerate(steps):
+        taken: list[tuple[int, int]] = []
+        matches = []
+        for idx, name in names:
+            for m in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", step, re.IGNORECASE):
+                s, e = m.span()
+                if any(s < t and e > f for f, t in taken):
+                    continue
+                bm = BUILDER_BRACKET_RE.match(step, e)
+                if not bm:
+                    continue
+                kind = _bracket_kind(bm.group(1))
+                if kind is None:
+                    continue
+                bs, be = bm.span(0)
+                taken.append((s, be))
+                matches.append((s, e, idx, bs, be, kind))
+        matches.sort(key=lambda mt: mt[0])
+        shift = 0
+        for s, e, idx, bs, be, kind in matches:
+            link = {"step": step_index, "ing": idx,
+                    "start": s - shift, "end": e - shift,
+                    "name": extract.base_ingredient_name(ingredients[idx].get("raw") or "")}
+            if kind[0] == "formula":
+                link["formula"] = kind[1]
+            elif kind[0] == "leftover":
+                link["leftover"] = True
+            links.append(link)
+            step = step[:bs - shift] + step[be - shift:]
+            shift += be - bs
+        cleaned_steps.append(step)
+    return cleaned_steps, links
+
+
+def _apply_builder_save(recipe_id: str | None, title: str, source: str,
+                        base_portions: float, edits: list, steps: list[str],
+                        parse_mentions: bool = True) -> dict:
+    recipe = repo.get_recipe(recipe_id) if recipe_id else None
+    ingredients = _builder_ingredients(recipe, edits)
+    if not ingredients:
+        raise HTTPException(422, "the recipe needs at least one named ingredient")
+    if recipe is None:
+        updated = repo.create_recipe(title, source, base_portions, ingredients, steps, {})
+        recipe_id = updated["id"]
+    else:
+        steps = steps if steps is not None else recipe["steps"]
+        updated = repo.update_recipe(recipe_id, title, source, base_portions, steps, ingredients)
+    if parse_mentions:
+        updated_steps, links = _parse_builder_mentions(updated["steps"], ingredients)
+        if updated_steps != updated["steps"]:
+            repo.update_recipe(recipe_id, title, source, base_portions, updated_steps, None)
+    else:
+        choice = get_model_choice("recipes")
+        cloud = get_cloud_config()
+        links = extract.link_ingredients_in_steps(updated["steps"], updated["ingredients"],
+                                                 choice, cloud)
+        updated_steps = updated["steps"]
+    result = repo.set_step_ingredient_links(recipe_id, links)
+    return result or updated
+
+
+@app.post("/api/recipes/manual")
+def create_manual_recipe(body: ManualRecipeRequest):
+    """Own-recipe builder: every field structured, save without any LLM."""
+    title = (body.title or "").strip()
+    if not title:
+        raise HTTPException(422, "title must not be empty")
+    if not body.base_portions or body.base_portions <= 0:
+        raise HTTPException(422, "base portions must be a positive number")
+    if not any(getattr(e, "name", None) for e in body.ingredients):
+        raise HTTPException(422, "the recipe needs at least one named ingredient")
+    updated = _apply_builder_save(None, title, (body.source or "own recipe").strip(),
+                                  body.base_portions, body.ingredients, body.steps or [])
+    return camelize(updated)
+
+
 @app.patch("/api/recipes/{recipe_id}")
 def edit_recipe(recipe_id: str, body: RecipeEditRequest):
     """Manual recipe edit: title, source, base portions, ingredient lines
-    and steps. Unchanged ingredient lines keep their pantry matches."""
+    and steps. Structured builder rows (a `name` per line) take the
+    deterministic builder path; plain-text `raw` lines keep the legacy
+    re-parse pipeline. Unchanged rows keep their pantry matches either way."""
     recipe = _get_recipe_or_404(recipe_id)
     if body.title is not None and not body.title.strip():
         raise HTTPException(422, "title must not be empty")
     if body.base_portions is not None and body.base_portions <= 0:
         raise HTTPException(422, "base portions must be a positive number")
+    if body.ingredients is not None and any(getattr(e, "name", None) for e in body.ingredients):
+        title = body.title.strip() if body.title is not None else recipe["title"]
+        source = body.source if body.source is not None else recipe["source"]
+        base_portions = body.base_portions if body.base_portions is not None else recipe["base_portions"]
+        updated = _apply_builder_save(recipe_id, title, source, base_portions,
+                                      body.ingredients, body.steps,
+                                      parse_mentions=body.steps is not None)
+        return camelize(updated)
+    if body.title is None and body.source is None and body.base_portions is None \
+            and body.ingredients is None and body.steps is None:
+        return camelize(recipe)
     ingredients = _edited_ingredients(recipe, body.ingredients) if body.ingredients is not None else None
     title = body.title.strip() if body.title is not None else None
     updated = repo.update_recipe(recipe_id, title, body.source, body.base_portions,

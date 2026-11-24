@@ -1,4 +1,4 @@
-import type { ControlCodeInfo, CustomLabelDesign, CustomLabelInfo, Item, ItemCreatePayload, ItemPatch, MissingGroup, MissingMergeResult, ModelList, PendingBarcode, PlanShoppingEntry, Receipt, Recipe, RecipeEditPatch, ScanLogEntry, Settings, SettingsPatch, ShoppingListEntry, WeekPlan } from "./types";
+import type { ControlCodeInfo, CustomLabelDesign, CustomLabelInfo, Item, ItemCreatePayload, ItemPatch, ManualRecipePayload, MissingGroup, MissingMergeResult, ModelList, PendingBarcode, PlanShoppingEntry, Receipt, Recipe, RecipeEditPatch, ScanLogEntry, Settings, SettingsPatch, ShoppingListEntry, WeekPlan } from "./types";
 
 const BASE = "/api";
 
@@ -141,9 +141,47 @@ export function selectRecipeIngredient(recipeId: string, ingredientId: string): 
 }
 
 export function editRecipe(recipeId: string, patch: RecipeEditPatch): Promise<Recipe> {
-  return request<Recipe>(`/recipes/${recipeId}`, {
+  const body: Record<string, unknown> = {};
+  if (patch.title !== undefined) body.title = patch.title;
+  if (patch.source !== undefined) body.source = patch.source;
+  if (patch.base_portions !== undefined) body.base_portions = patch.base_portions;
+  if (patch.steps !== undefined) body.steps = patch.steps;
+  if (patch.ingredients !== undefined) {
+    body.ingredients = patch.ingredients.map((row) =>
+      "raw" in row
+        ? row
+        : {
+            id: row.id ?? null,
+            name: row.name,
+            amount: row.amount ?? null,
+            unit: row.unit ?? null,
+            alt_token: row.altToken ?? null,
+          }
+    );
+  }
+  return request<Recipe>(`/api/recipes/${recipeId}`, {
     method: "PATCH",
-    body: JSON.stringify(patch),
+    body: JSON.stringify(body),
+  });
+}
+
+/** Own-recipe builder: create a recipe from typed fields, no LLM involved. */
+export function createManualRecipe(payload: ManualRecipePayload): Promise<Recipe> {
+  return request<Recipe>("/recipes/manual", {
+    method: "POST",
+    body: JSON.stringify({
+      title: payload.title,
+      source: payload.source ?? null,
+      base_portions: payload.basePortions,
+      ingredients: payload.ingredients.map((row) => ({
+        id: row.id ?? null,
+        name: row.name,
+        amount: row.amount ?? null,
+        unit: row.unit ?? null,
+        alt_token: row.altToken ?? null,
+      })),
+      steps: payload.steps,
+    }),
   });
 }
 

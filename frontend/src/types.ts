@@ -175,12 +175,19 @@ export interface MissingMergeResult {
 }
 
 /** A quantified ingredient mention in a step's text: the character span
- *  where it appears. The UI renders a live-scaled "(qty)" behind the span. */
+ *  where it appears. The UI renders a live-scaled "(qty)" in accent color
+ *  behind the span — the RESULT of the formula, never the formula itself
+ *  (X = the scaled total amount of the ingredient). */
 export interface StepLink {
   ingredientId: string;
   start: number;
   end: number;
   name: string;
+  /** Optional amount formula in X, e.g. "X*0.4" (40 % of the total). */
+  formula?: string;
+  /** True when this mention shows what earlier uses left of the
+   *  ingredient (the "leftover amount"). */
+  leftover?: boolean;
 }
 
 export interface Recipe {
@@ -212,11 +219,32 @@ export interface RecipeEditIngredient {
   raw: string;
 }
 
+/** One structured row of the recipe builder: typed name, amount and
+ *  unit (g/pcs toggle), plus an optional shared `alt_token` — rows with
+ *  the same token form one pick-one "and/or" alternative group. */
+export interface BuilderIngredient {
+  id?: string;
+  name: string;
+  amount?: number | null;
+  unit?: string | null;
+  altToken?: string | null;
+}
+
+/** Own-recipe creation payload ("Recipes → Add recipe → Own"). */
+export interface ManualRecipePayload {
+  title: string;
+  source?: string;
+  basePortions: number;
+  ingredients: BuilderIngredient[];
+  steps: string[];
+}
+
 export interface RecipeEditPatch {
   title?: string;
   source?: string;
   base_portions?: number;
-  ingredients?: RecipeEditIngredient[];
+  /** Structured builder rows (a `name` per row) or legacy plain-text lines. */
+  ingredients?: RecipeEditIngredient[] | BuilderIngredient[];
   steps?: string[];
 }
 

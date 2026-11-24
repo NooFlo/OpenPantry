@@ -664,9 +664,16 @@ def _step_links(links_json: str | None, step_count: int) -> list[list[dict]]:
         step, ingredient_id = link.get("step"), link.get("ingredient_id")
         if not isinstance(step, int) or not (0 <= step < step_count) or not ingredient_id:
             continue
-        per_step[step].append({"ingredient_id": ingredient_id,
-                               "start": link.get("start") or 0, "end": link.get("end") or 0,
-                               "name": link.get("name") or ""})
+        entry = {"ingredient_id": ingredient_id,
+                 "start": link.get("start") or 0, "end": link.get("end") or 0,
+                 "name": link.get("name") or ""}
+        # builder mentions: an optional qty formula ("X*0.4", X = scaled
+        # total) or the "leftover" flag (what earlier uses left of it)
+        if link.get("formula"):
+            entry["formula"] = link["formula"]
+        if link.get("leftover"):
+            entry["leftover"] = True
+        per_step[step].append(entry)
     return per_step
 
 
@@ -685,7 +692,9 @@ def set_step_ingredient_links(recipe_id: str, links: list[dict]) -> dict | None:
                 continue
             resolved.append({"step": link["step"], "ingredient_id": ids[index],
                              "start": link["start"], "end": link["end"],
-                             "name": link.get("name", "")})
+                             "name": link.get("name", ""),
+                             **({"formula": link["formula"]} if link.get("formula") else {}),
+                             **({"leftover": True} if link.get("leftover") else {})})
         db.execute("UPDATE recipes SET step_ingredients_json = ? WHERE id = ?",
                    (json.dumps(resolved), recipe_id))
     return get_recipe(recipe_id)
@@ -1122,6 +1131,11 @@ def add_missing_to_shopping_list(recipe: dict, items_by_id: dict, portions: floa
                 effective = _chosen_group_member(ing, recipe["ingredients"])
                 if effective is None:
                     continue
+            # staples/prepared references ("water", "the cooked rice") are
+            # never stock-tracked and never bought — whatever amount they
+            # carry is informational
+            if not effective.get("tracked"):
+                continue
             # anything goes on the list as long as it's quantifiable
             # (no measurable amount and no number in the raw line -> skip);
             # a picked alternative always buys its package, amount or not

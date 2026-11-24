@@ -1,0 +1,226 @@
+"""Own-recipe builder: structured CRUD without the LLM import pipeline.
+
+Covered here (the API-side counterpart of the full-page editor):
+- POST /api/recipes/manual creates a recipe from typed fields
+- exact pantry names match, unknown names become new pantry items
+- shared alt tokens build pick-one "and/or" groups
+- qty brackets in steps are parsed deterministically: "(500 g)" plain
+  mentions, "(X*0.4)" formulas, "(rest)" leftovers — the bracket is
+  stripped from the stored text, the viewer renders the live amount
+- PATCHing the structured fields re-saves any recipe through the same
+  path (round-trip: unchanged rows keep their match and wording)
+"""
+
+import os
+import sys
+import tempfile
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+os.environ.setdefault("PANTRY_DB", os.path.join(tempfile.mkdtemp(), "builder-test.db"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.db import init_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app import seed  # noqa: E402  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def client():
+    init_db()
+    seed.seed_if_empty()
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture(autouse=True)
+def _no_llm(monkeypatch):
+    from app import llm
+    monkeypatch.setattr(llm, "generate_json", lambda *args, **kwargs: None)
+
+
+def _unique(name: str) -> str:
+    return name
+
+
+def test_manual_create_parses_formula_rest_and_qty_brackets(client):
+    body = {
+        "title": "Baukastensuppe",
+        "base_portions": 2,
+        "ingredients": [
+            {"name": "Mampfenwurz", "amount": 500, "unit": "g"},
+            {"name": "Bröselrank", "amount": 2, "unit": "pcs"},
+        ],
+        "steps": [
+            "Die Mampfenwurz (X*0.4) anbraten.",
+            "Die Bröselrank (2 pcs) zerkleinern.",
+            "Restliche Mampfenwurz (rest) zugeben.",
+        ],
+    }
+    recipe = client.post("/api/recipes/manual", json=body).json()
+    # step texts are stored without the brackets — the viewer adds the
+    # live quantity itself, never the formula
+    assert recipe["steps"] == [
+        "Die Mampfenwurz anbraten.",
+        "Die Bröselrank zerkleinern.",
+        "Restliche Mampfenwurz zugeben.",
+    ]
+    links = recipe["stepIngredients"]
+    by_raw = {i["raw"]: i for i in recipe["ingredients"]}
+    root = by_raw["500 g Mampfenwurz"]
+    step0 = links[0]
+    assert len(step0) == 1
+    assert step0[0]["ingredientId"] == root["id"]
+    assert step0[0]["formula"] == "X*0.4"
+    # "Restliche Mampfenwurz": mention span covers only the food name
+    step2 = links[2]
+    assert step2[0]["ingredientId"] == root["id"]
+    assert step2[0]["leftover"] is True
+    assert "formula" not in step2[0]
+    span = recipe["steps"][2][step2[0]["start"]:step2[0]["end"]]
+    assert span.lower() == "mampfenwurz"
+    step1 = links[1]
+    assert step1[0]["ingredientId"] == by_raw["2 Bröselrank"]["id"]
+    assert "formula" not in step1[0] and not step1[0].get("leftover")
+
+
+def test_manual_create_unknown_name_becomes_an_item(client):
+    body = {
+        "title": "Neue Welt",
+        "base_portions": 1,
+        "ingredients": [{"name": "Quarzbohne", "amount": 100, "unit": "g"}],
+        "steps": ["Alles mischen."],
+    }
+    recipe = client.post("/api/recipes/manual", json=body).json()
+    row = recipe["ingredients"][0]
+    assert row["itemId"]
+    items = {i["id"]: i for i in client.get("/api/items").json()}
+    created = items[row["itemId"]]
+    assert created["name"] == "Quarzbohne"
+    assert created["unit"] == "g"
+    # the new item is immediately stockable via the regular flows
+    assert client.post(f"/api/items/{created['id']}/restock", json={"amount": 5}).status_code == 200
+
+
+def test_manual_create_alternative_groups_from_tokens(client):
+    body = {
+        "title": "Beilagenprobe",
+        "base_portions": 4,
+        "ingredients": [
+            {"name": "Kartoffelchips", "amount": 200, "unit": "g", "alt_token": "side"},
+            {"name": "Grünkerne", "amount": 150, "unit": "g", "alt_token": "side"},
+            {"name": "Einsame Streifen", "alt_token": "lonely"},
+        ],
+        "steps": ["Anrichten."],
+    }
+    recipe = client.post("/api/recipes/manual", json=body).json()
+    rows = recipe["ingredients"]
+    chips, kernels = rows[0], rows[1]
+    assert chips["altGroup"] == kernels["altGroup"]
+    assert sum(1 for r in rows if r.get("selected")) == 1  # first option is the pick
+    # a token with a single row dissolves into a plain line
+    assert not rows[2]["altGroup"]
+
+
+def test_manual_create_staple_water_is_untracked(client):
+    body = {
+        "title": "Wasserprobe",
+        "base_portions": 4,
+        "ingredients": [
+            {"name": "Wasser", "amount": 1, "unit": "l"},
+            {"name": "Trüffelbrühe", "amount": 100, "unit": "ml"},
+        ],
+        "steps": ["Kochen."],
+    }
+    recipe = client.post("/api/recipes/manual", json=body)
+    assert recipe.status_code == 200
+    rows = {i["raw"]: i for i in recipe.json()["ingredients"]}
+    assert not rows["1 l Wasser"]["tracked"]
+    assert rows["100 ml Trüffelbrühe"]["tracked"]
+    # staples with an amount are never bought either — "500 ml Wasser"
+    # must not turn into a shopping list line
+    result = client.post(
+        f"/api/recipes/{recipe.json()['id']}/add-missing", json={"portions": 4}).json()
+    assert not any("Wasser" in e["name"] for e in result)
+
+
+def test_structured_patch_roundtrip_keeps_matches_and_wording(client):
+    created = client.post("/api/recipes/manual", json={
+        "title": "Rundreise",
+        "base_portions": 4,
+        "ingredients": [{"name": "Silberlauf", "amount": 300, "unit": "g"}],
+        "steps": ["Den Silberlauf (X/2) verteilen."],
+    }).json()
+    row = created["ingredients"][0]
+    # the editor re-sends the same row (id + parsed fields) with brackets re-baked
+    re_saved = client.patch(f"/api/recipes/{created['id']}", json={
+        "title": "Rundreise 2",
+        "base_portions": 2,
+        "ingredients": [{"id": row["id"], "name": "Silberlauf", "amount": 300, "unit": "g"}],
+        "steps": ["Den Silberlauf (X/2) verteilen und ziehen lassen."],
+    }).json()
+    assert re_saved["title"] == "Rundreise 2"
+    assert re_saved["ingredients"][0]["raw"] == "300 g Silberlauf"
+    assert re_saved["ingredients"][0]["itemId"] == row["itemId"]
+    assert re_saved["steps"] == ["Den Silberlauf verteilen und ziehen lassen."]
+    link = re_saved["stepIngredients"][0][0]
+    assert link["formula"] == "X/2"
+
+
+def test_structured_patch_can_edit_amounts(client):
+    created = client.post("/api/recipes/manual", json={
+        "title": "Zweite Runde",
+        "base_portions": 4,
+        "ingredients": [{"name": "Goldlauf", "amount": 300, "unit": "g"}],
+        "steps": [],
+    }).json()
+    row = created["ingredients"][0]
+    updated = client.patch(f"/api/recipes/{created['id']}", json={
+        "ingredients": [{"id": row["id"], "name": "Goldlauf", "amount": 450, "unit": "g"}],
+        "steps": created["steps"],
+    }).json()
+    assert updated["ingredients"][0]["raw"] == "450 g Goldlauf"
+    assert updated["ingredients"][0]["amount"] == 450
+
+
+def test_builder_units_follow_item_alignment(client):
+    """A g row on a kg item (seeded Kartoffeln): the aligned number takes
+    the item's unit, and the editor's round-trip of that aligned row is
+    idempotent — wording, amount and match all survive."""
+    recipe = client.post("/api/recipes/manual", json={
+        "title": "Kiloauflauf", "base_portions": 4,
+        "ingredients": [{"name": "Kartoffeln", "amount": 800, "unit": "g"}],
+        "steps": ["Kartoffeln (X*0.5) kochen."],
+    }).json()
+    row = recipe["ingredients"][0]
+    assert row["itemId"]
+    assert row["amount"] == pytest.approx(0.8)  # aligned into the kg item
+    assert row["unit"] == "kg"  # the label followed the number
+    # the editor re-sends the aligned row exactly as it loaded it
+    updated = client.patch(f"/api/recipes/{recipe['id']}", json={
+        "ingredients": [{"id": row["id"], "name": "Kartoffeln", "amount": 0.8, "unit": "kg"}],
+        "steps": ["Kartoffeln (X*0.5) kochen."],
+    }).json()
+    again = updated["ingredients"][0]
+    assert again["raw"] == row["raw"]
+    assert again["amount"] == pytest.approx(0.8)
+    assert again["itemId"] == row["itemId"]
+    assert updated["stepIngredients"][0][0]["formula"] == "X*0.5"
+
+
+def test_manual_create_validation(client):
+    assert client.post("/api/recipes/manual", json={
+        "title": "", "base_portions": 2, "ingredients": [{"name": "X"}],
+        "steps": [],
+    }).status_code == 422
+    assert client.post("/api/recipes/manual", json={
+        "title": "Leer", "base_portions": 0, "ingredients": [{"name": "X"}],
+        "steps": [],
+    }).status_code == 422
+    assert client.post("/api/recipes/manual", json={
+        "title": "Namenslos", "base_portions": 2, "ingredients": [],
+        "steps": [],
+    }).status_code == 422
