@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { BuilderIngredient, Item, Recipe } from "../types";
 import {
   bakeStepTexts,
+  downscaleImage,
   mentionBracket,
   parseAmount,
   rowFromIngredient,
@@ -16,6 +17,10 @@ export interface RecipeEditorPayload {
   basePortions: number;
   ingredients: BuilderIngredient[];
   steps: string[];
+  /** picked photo, already downscaled; uploaded after the recipe save */
+  image?: { blob: Blob; type: string } | undefined;
+  /** the (existing) picture was removed */
+  imageRemoved?: boolean;
 }
 
 interface EditorRow {
@@ -101,6 +106,35 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
     (recipe ? bakeStepTexts(recipe) : [""]).map((text) => ({ key: newKey(), text }))
   );
   const [saving, setSaving] = useState(false);
+  const [image, setImage] = useState<{ blob: Blob; type: string } | undefined>(undefined);
+  const [imageRemoved, setImageRemoved] = useState(false);
+  // pending picture or the recipe's existing photo (web-imported URLs work too)
+  const initialImage = recipe?.imageUrl || null;
+  const [previewUrl, setPreviewUrl] = useState<string | null>(initialImage);
+
+  /** Picking/capturing: downscale immediately so saving stays fast even
+   *  over the phone's camera roll (HEIC, 12 MP). */
+  const pickImage = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    const scaled = await downscaleImage(file);
+    const url = URL.createObjectURL(scaled.blob);
+    setPreviewUrl((old) => {
+      if (old && old !== initialImage) URL.revokeObjectURL(old);
+      return url;
+    });
+    setImage(scaled);
+    setImageRemoved(false);
+  };
+
+  const removeImage = () => {
+    setPreviewUrl((old) => {
+      if (old && old !== initialImage) URL.revokeObjectURL(old);
+      return null;
+    });
+    setImage(undefined);
+    setImageRemoved(initialImage != null);
+  };
 
   const mentionRows = useMemo(
     () =>
@@ -224,6 +258,8 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
             })),
         ].filter((r) => r.name !== ""),
         steps: steps.map((s) => s.text).filter((t) => t.trim() !== ""),
+        image,
+        imageRemoved,
       });
       onClose();
     } catch (err) {
@@ -287,6 +323,54 @@ export default function RecipeEditor({ items, recipe, onClose, onSave, onDelete 
             <button onClick={() => setBasePortions((p) => p + 1)} aria-label="More base portions">
               +
             </button>
+          </div>
+
+          <label className="edit-label">Picture</label>
+          <div className="re-photo">
+            {previewUrl ? (
+              <div className="re-photo-preview">
+                <img src={previewUrl} alt="" />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm re-photo-remove"
+                  onClick={removeImage}
+                  aria-label="Remove picture"
+                >
+                  <IconX size={14} />
+                  Remove
+                </button>
+              </div>
+            ) : (
+              <div className="re-photo-empty">
+                <label className="btn btn-ghost btn-sm">
+                  <IconPlus size={13} />
+                  {typeof navigator !== "undefined" && /Mobi|Android/i.test(navigator.userAgent)
+                    ? "Take photo"
+                    : "Camera"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    hidden
+                    onChange={(e) => pickImage(e.target.files)}
+                  />
+                </label>
+                <label className="btn btn-ghost btn-sm">
+                  Upload picture
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => pickImage(e.target.files)}
+                  />
+                </label>
+                <span className="re-photo-hint">
+                  {typeof navigator !== "undefined" && /Mobi|Android/i.test(navigator.userAgent)
+                    ? "Straight from the camera or the photo library"
+                    : "JPG, PNG, HEIC — downscaled automatically"}
+                </span>
+              </div>
+            )}
           </div>
 
           <label className="edit-label">Ingredients</label>

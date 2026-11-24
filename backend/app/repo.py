@@ -830,6 +830,16 @@ def set_recipe_favorite(recipe_id: str, favorite: bool) -> dict | None:
     return get_recipe(recipe_id)
 
 
+def set_recipe_image(recipe_id: str, image_url: str | None) -> dict | None:
+    """Set or clear the recipe's photo (uploads keep their local file)."""
+    with get_db() as db:
+        exists = db.execute("SELECT 1 FROM recipes WHERE id = ?", (recipe_id,)).fetchone()
+        if not exists:
+            return None
+        db.execute("UPDATE recipes SET image_url = ? WHERE id = ?", (image_url, recipe_id))
+    return get_recipe(recipe_id)
+
+
 def delete_recipe(recipe_id: str) -> bool:
     with get_db() as db:
         exists = db.execute("SELECT 1 FROM recipes WHERE id = ?", (recipe_id,)).fetchone()

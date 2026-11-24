@@ -9,13 +9,13 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import catalog, extract, hass, labels, mail, planning, products, repo, seed, telemetry, import_rules
 from .config import get_cloud_config, get_model_choice, set_model_choice
-from .db import init_db
+from .db import DB_PATH, init_db
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("openpantry")
@@ -1475,6 +1475,71 @@ def create_manual_recipe(body: ManualRecipeRequest):
     return camelize(updated)
 
 
+# --------------------------------------------------------- recipe pictures
+# Uploaded recipe photos ("Take photo" in the builder): raw image bytes in
+# the request body (no multipart), stored under the data dir and served
+# from /api/recipe-images/ — the stored imageUrl is a relative path, so it
+# works from the laptop and from a phone on the LAN alike.
+
+RECIPE_IMAGE_DIR = Path(DB_PATH).parent / "recipe_images"
+RECIPE_IMAGE_MARKER = "/api/recipe-images/"
+RECIPE_IMAGE_TYPES = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp",
+                      "gif": "gif", "bmp": "bmp", "heic": "heic", "heif": "heif"}
+
+
+def _remove_recipe_image_file(recipe: dict) -> None:
+    url = recipe.get("image_url") or ""
+    if RECIPE_IMAGE_MARKER not in url:
+        return
+    filename = url.split(RECIPE_IMAGE_MARKER, 1)[1].split("?")[0]
+    if re.fullmatch(r"[A-Za-z0-9._-]+", filename):
+        try:
+            (RECIPE_IMAGE_DIR / filename).unlink()
+        except OSError:
+            log.warning("could not remove recipe image %s", filename)
+
+
+@app.get("/api/recipe-images/{filename}")
+def recipe_image_file(filename: str):
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
+        raise HTTPException(404, "not found")
+    path = RECIPE_IMAGE_DIR / filename
+    if not path.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(path)
+
+
+@app.post("/api/recipes/{recipe_id}/image")
+async def upload_recipe_image(recipe_id: str, request: Request):
+    """Store an uploaded photo for the recipe; a previous local one is
+    replaced (its file deleted). The body is the raw image."""
+    recipe = _get_recipe_or_404(recipe_id)
+    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if not content_type.startswith("image/"):
+        raise HTTPException(415, "send the raw image bytes with an image content type")
+    data = await request.body()
+    if not data:
+        raise HTTPException(422, "empty image")
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(413, "image too large (25 MB max)")
+    RECIPE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    _remove_recipe_image_file(recipe)
+    ext = RECIPE_IMAGE_TYPES.get(content_type.split("/", 1)[1], "jpg")
+    filename = f"{recipe_id}_{repo.new_id()}.{ext}"
+    (RECIPE_IMAGE_DIR / filename).write_bytes(data)
+    updated = repo.set_recipe_image(recipe_id, f"{RECIPE_IMAGE_MARKER}{filename}")
+    return camelize(updated)
+
+
+@app.delete("/api/recipes/{recipe_id}/image")
+def remove_recipe_image(recipe_id: str):
+    recipe = _get_recipe_or_404(recipe_id)
+    if recipe.get("image_url"):
+        _remove_recipe_image_file(recipe)
+    updated = repo.set_recipe_image(recipe_id, None)
+    return camelize(updated)
+
+
 @app.patch("/api/recipes/{recipe_id}")
 def edit_recipe(recipe_id: str, body: RecipeEditRequest):
     """Manual recipe edit: title, source, base portions, ingredient lines
@@ -1522,8 +1587,11 @@ def set_recipe_favorite(recipe_id: str, body: RecipeFavoriteRequest):
 
 @app.delete("/api/recipes/{recipe_id}")
 def delete_recipe(recipe_id: str):
-    if not repo.delete_recipe(recipe_id):
+    recipe = repo.get_recipe(recipe_id)
+    if not recipe:
         raise HTTPException(404, "recipe not found")
+    _remove_recipe_image_file(recipe)  # local photos don't outlive the recipe
+    repo.delete_recipe(recipe_id)
     return {"deleted": True}
 
 

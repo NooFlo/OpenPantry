@@ -165,3 +165,32 @@ export function rowFromIngredient(
     unit: ((ing.itemId ? item?.unit : ing.unit) || ing.unit || "pcs").trim().toLowerCase(),
   };
 }
+
+/** Downscale a picked/captured photo before upload: JPEG at ~1600 px on the
+ *  long edge. Camera pictures (HEIC, 12 MP) shrink to a few hundred KB and
+ *  become displayable everywhere; if decoding fails the original is sent
+ *  unchanged. */
+export async function downscaleImage(
+  file: File,
+  maxDimension = 1600,
+  quality = 0.85
+): Promise<{ blob: Blob; type: string }> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2d context");
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close?.();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (blob) return { blob, type: "image/jpeg" };
+  } catch {
+    // not decodable here (exotic format/codec): upload as-is
+  }
+  return { blob: file, type: file.type || "image/jpeg" };
+}
