@@ -45,11 +45,13 @@ Variants:
 **Migrating from the Rock 5?** Copy the database in before (or after — the app picks up either way, just not while both boxes scan simultaneously):
 
 ```bash
-scp ~/Downloads/OpenPantry-backups/rock5-2026-11-28/pantry-live-backup.db \
+scp ~/Downloads/OpenPantry-backups/rock5-2026-11-28/pantry-with-local-images.db \
     root@<truenas-ip>:/mnt/tank/apps/openpantry/data/pantry.db
+scp -r ~/Downloads/OpenPantry-backups/rock5-2026-11-28/recipe_images \
+    root@<truenas-ip>:/mnt/tank/apps/openpantry/data/
 ```
 
-Recipe images (if any) belong in `data/recipe_images/`. Same schema everywhere as long as both sides run the same version.
+`pantry-with-local-images.db` is the Rock 5 snapshot with all 56 recipe photos already downloaded into `recipe_images/` — the pictures render fully offline. (The plain `pantry-live-backup.db` works too: ingestion now stores photos locally by itself, and one call to the backend — `curl -X POST http://<truenas-ip>:8321/api/recipes/localize-images` — pulls down whatever is still a web URL.) Same schema everywhere as long as both sides run the same version.
 
 **Updates** are two commands — no rebuild, the image is already built:
 
