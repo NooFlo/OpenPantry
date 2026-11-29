@@ -59,6 +59,8 @@ cd ../backend && pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8321   # serves the API and the built frontend
 ```
 
+Installing on a TrueNAS SCALE server (or migrating an existing Rock 5 setup with its data): [docs/install-truenas.md](docs/install-truenas.md).
+
 The database is seeded with demo data on first start. Ollama and IMAP are optional: without them, recipe import falls back to a deterministic parser and receipts wait unprocessed.
 
 ## Development
