@@ -6,7 +6,7 @@ OpenPantry runs as two plain Docker containers and stores everything (SQLite + r
 |---|---|---|---|
 | CPU arch | Multi-arch base images (`node:22-slim`, `python:3.12-slim`), no ARM-only code | x86-64 | ✅ |
 | Runtime | Docker + Compose | Built in | ✅ |
-| Devices | None (scanner bridge runs elsewhere) | — | ✅ |
+| Devices | None for the core app (the USB scanner bridge can itself run containerized — Step 7) | `/dev/input` available | ✅ |
 | Storage | One volume mounted at `/data` | A ZFS dataset | ✅ |
 | Port | 8321/TCP | Any free port | ✅ |
 
@@ -127,15 +127,45 @@ Expect `items: 0` (fresh) or your migrated count, both containers `Up`, and no t
 
 > **http://\<truenas-ip\>:8321**
 
-## Step 7 — Point the scanner bridge at it (if you use one)
+## Step 7 — Connect the USB scanner dongle (two options)
 
-The USB barcode daemon reads the scanner with `evdev`, so it runs on the machine the scanner is plugged into — **not** on TrueNAS. On that machine (e.g. the Rock 5), edit the systemd unit:
+The USB barcode daemon reads the scanner with `evdev`, so it runs on the machine the dongle is plugged into. You have two options:
+
+**Option A — dongle on the TrueNAS server (containerized bridge).** The bridge is pure Python + `evdev`, and TrueNAS exposes USB HID devices as `/dev/input/event*`, so it runs as a third compose service without touching the TrueNAS host:
+
+1. Plug the scanner's USB dongle into a free USB port.
+2. Check TrueNAS sees it (wedge scanners enumerate as keyboards):
+   ```bash
+   ls /dev/input/          # event devices should be listed
+   grep -B1 -A4 'N: Name' /proc/bus/input/devices   # the scanner shows up here
+   ```
+3. Add the service from [`scanner-bridge/Dockerfile`](../scanner-bridge/Dockerfile) to `docker-compose.truenas.yml`:
+   ```yaml
+     barcode-bridge:
+       build: ./scanner-bridge
+       environment:
+         - PANTRY_URL=http://openpantry:8321
+       volumes:
+         - /mnt/tank/apps/openpantry/bridge:/var/lib/barcode-bridge
+         - /dev/input:/dev/input
+       device_cgroup_rules:
+         - "c 13:* rmw"
+       restart: unless-stopped
+   ```
+4. `docker compose -f docker-compose.truenas.yml up -d --build barcode-bridge`
+5. Scan something and watch it arrive: `docker compose -f docker-compose.truenas.yml logs -f barcode-bridge`
+
+Notes: the container reaches the backend by service name (`http://openpantry:8321` — same compose network). The mode file persists in the dataset (`.../bridge/mode`). The bridge is passive (no input grab), so scans still land as keystrokes wherever a keyboard focus is — on TrueNAS nobody is typing, so this is a non-issue. If the dongle was already plugged in but the container predates it, or it was re-plugged, restart the bridge service; if you see permission errors on `/dev/input/event*`, add `privileged: true` to the service.
+
+**Option B — dongle stays on another Linux box (e.g. the Rock 5).** The bridge there only needs to point at the new server — in its systemd unit:
 
 ```ini
 Environment=PANTRY_URL=http://<truenas-ip>:8321
 ```
 
-then `systemctl daemon-reload && systemctl restart barcode-bridge`. Scans, NFC tags and QR stickers all work over plain HTTP from wherever they are.
+then `systemctl daemon-reload && systemctl restart barcode-bridge`.
+
+NFC tags, QR stickers and phone links (`/c/<item>`) reach the backend over HTTP directly and work in both options.
 
 ## Step 8 — Set up backups
 
