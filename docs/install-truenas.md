@@ -27,12 +27,14 @@ The USB barcode-scanner bridge is the only piece with a hardware dependency; it 
 
 Prerequisite: a dataset (or any folder) for the app data. In the UI: **Datasets → Add Dataset** → `apps/openpantry` on your pool — or just `mkdir -p /mnt/tank/apps/openpantry`.
 
-Then in the TrueNAS shell (`System → Advanced → Shell`, or SSH):
+Then in the TrueNAS shell — the **web shell** (`System → Advanced → Shell`) runs as root, or SSH in as your admin user and prefix commands with `sudo` (TrueNAS: the pool under `/mnt/tank` is root-owned and Docker needs root too, so a plain non-root SSH session hits `Permission denied` on `mkdir`):
 
 ```bash
 cd /mnt/tank/apps/openpantry
-curl -fsSL https://raw.githubusercontent.com/NooFlo/OpenPantry/matching-catalog/scripts/install-truenas.sh | sh
+curl -fsSL https://raw.githubusercontent.com/NooFlo/OpenPantry/matching-catalog/scripts/install-truenas.sh | sudo sh -s -- --no-ollama
 ```
+
+(Over SSH, `sudo sh` matters; in the root web shell the `sudo` is unnecessary. Drop `--no-ollama` if you do want the local Ollama container.)
 
 That's it — the script writes a `docker-compose.yml` next to the data, pulls `ghcr.io/noflo/openpantry:latest`, starts the containers (app + Ollama) and waits until the API answers. The UI is then on `http://<truenas-ip>:8321`.
 
@@ -42,13 +44,18 @@ Variants:
 - **See what it does first:** the script is short — [scripts/install-truenas.sh](../scripts/install-truenas.sh). `--print-compose` outputs just the compose file (handy for the TrueNAS **Apps UI**: *Apps → Discover → Manage Custom Apps → Install via YAML* — since the image is prebuilt, that fully-GUI route works now too).
 - Data lives in `/mnt/tank/apps/openpantry/data` — `pantry.db` plus `recipe_images/`. It survives updates untouched; snapshots of the dataset are your backups.
 
-**Migrating from the Rock 5?** Copy the database in before (or after — the app picks up either way, just not while both boxes scan simultaneously):
+**Migrating from the Rock 5?** Copy the database in before (or after — the app picks up either way, just not while both boxes scan simultaneously). Your SSH user can't write into the root-owned dataset, so scp to a staging spot and move the files with sudo:
 
 ```bash
+# on the laptop
 scp ~/Downloads/OpenPantry-backups/rock5-2026-11-28/pantry-with-local-images.db \
-    root@<truenas-ip>:/mnt/tank/apps/openpantry/data/pantry.db
+    truenas_admin@<truenas-ip>:/tmp/pantry.db
 scp -r ~/Downloads/OpenPantry-backups/rock5-2026-11-28/recipe_images \
-    root@<truenas-ip>:/mnt/tank/apps/openpantry/data/
+    truenas_admin@<truenas-ip>:/tmp/recipe_images
+# on the server (sudo not needed in the root web shell)
+sudo mkdir -p /mnt/tank/apps/openpantry/data
+sudo mv /tmp/pantry.db /mnt/tank/apps/openpantry/data/pantry.db
+sudo mv /tmp/recipe_images /mnt/tank/apps/openpantry/data/recipe_images
 ```
 
 `pantry-with-local-images.db` is the Rock 5 snapshot with all 56 recipe photos already downloaded into `recipe_images/` — the pictures render fully offline. (The plain `pantry-live-backup.db` works too: ingestion now stores photos locally by itself, and one call to the backend — `curl -X POST http://<truenas-ip>:8321/api/recipes/localize-images` — pulls down whatever is still a web URL.) Same schema everywhere as long as both sides run the same version.
@@ -57,7 +64,7 @@ scp -r ~/Downloads/OpenPantry-backups/rock5-2026-11-28/recipe_images \
 
 ```bash
 cd /mnt/tank/apps/openpantry
-docker compose pull && docker compose up -d
+sudo docker compose pull && sudo docker compose up -d   # no sudo in the root web shell
 ```
 
 **Rollback to a specific version:** the registry also carries per-commit tags — `docker compose` file → set `image: ghcr.io/noflo/openpantry:<branch>` or pin a short sha tag — then `docker compose up -d`.
@@ -80,6 +87,8 @@ Only if you'll work from your laptop instead of the web-shell.
 1. **System → Services** → *SSH* → toggle **Running**, click the pencil to edit.
 2. Under *SSH Settings* tick **Login as Root with Password** (or add your key), then **Save**.
 
+Two permission facts to know either way: the pool under `/mnt/tank` is owned by root — a non-root SSH user gets `Permission denied` on `mkdir` there and can't scp into the dataset — and Docker commands need root. So over SSH as an admin user, prefix server-side commands with `sudo`; alternatively use the **web shell** (*System → Advanced → Shell*), which runs as root from the start.
+
 ### Step 2 — dataset for app data
 
 1. **Datasets** → select your pool (here `tank`) → **Add Dataset** → *Name*: `apps` → **Create Dataset**.
@@ -92,9 +101,9 @@ This gives you `/mnt/tank/apps/openpantry`. It's a normal dataset, so TrueNAS sn
 Same as the Quick install section above: `cd` into the dataset and pipe the script to `sh`. If you prefer to see every file by hand instead of a script:
 
 ```bash
-mkdir -p data
-sh install-truenas.sh --print-compose > docker-compose.yml   # script fetched, or copied over
-docker compose up -d
+sudo mkdir -p data                      # sudo only needed over non-root SSH
+sudo sh install-truenas.sh --print-compose > docker-compose.yml   # script fetched, or copied over
+sudo docker compose up -d
 docker compose exec ollama ollama pull qwen2.5:3b-instruct   # local-LLM installs only
 ```
 
