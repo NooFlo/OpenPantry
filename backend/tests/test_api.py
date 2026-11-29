@@ -1352,3 +1352,85 @@ Kochen."""
 
     missing = client.put("/api/recipes/does-not-exist/favorite", json={"favorite": True})
     assert missing.status_code == 404
+
+
+class _StubImageResponse:
+    def __init__(self, content=b"fake-jpeg-bytes", content_type="image/jpeg"):
+        self.content = content
+        self.headers = {"content-type": content_type}
+
+    def raise_for_status(self):
+        return None
+
+
+def test_localize_recipe_image_downloads_and_stores(client, monkeypatch):
+    from app import main
+
+    class _StubClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, **kwargs):
+            assert url == "https://example.com/photo.jpg"
+            return _StubImageResponse()
+
+    monkeypatch.setattr(main.httpx, "Client", _StubClient)
+    local = main._localize_recipe_image("loc1", "https://example.com/photo.jpg")
+    assert local and local.startswith("/api/recipe-images/loc1_")
+    assert local.endswith(".jpg")
+    served = client.get(local)
+    assert served.status_code == 200
+    assert served.content == b"fake-jpeg-bytes"
+    # non-image content is not stored, the web URL stays
+    class _StubHtmlClient(_StubClient):
+        def get(self, url, **kwargs):
+            return _StubImageResponse(content=b"<html>", content_type="text/html")
+
+    monkeypatch.setattr(main.httpx, "Client", _StubHtmlClient)
+    assert main._localize_recipe_image("loc1", "https://example.com/photo.jpg") is None
+
+
+def test_localize_recipe_image_survives_download_errors(client, monkeypatch):
+    from app import main
+
+    class _FailingClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, **kwargs):
+            raise main.httpx.ConnectError("site down")
+
+    monkeypatch.setattr(main.httpx, "Client", _FailingClient)
+    assert main._localize_recipe_image("loc2", "https://down.example.com/x.jpg") is None
+
+
+def test_localize_images_backfill(client, monkeypatch):
+    from app import main
+
+    repo.create_recipe("Backfill Web", "https://example.com/a", 2, [], [],
+                       {"image_url": "https://example.com/a.jpg"})
+    repo.create_recipe("Backfill Broken", "https://example.com/b", 2, [], [],
+                       {"image_url": "https://down.example.com/b.jpg"})
+
+    def fake_localize(recipe_id, url):
+        return f"/api/recipe-images/{recipe_id}_fake.jpg" if url.endswith("a.jpg") else None
+
+    monkeypatch.setattr(main, "_localize_recipe_image", fake_localize)
+    result = client.post("/api/recipes/localize-images").json()
+    assert result["localized"] == 1
+    assert result["failed"] == ["Backfill Broken"]
+    urls = {r["title"]: r["imageUrl"] for r in client.get("/api/recipes").json()}
+    assert urls["Backfill Web"].startswith("/api/recipe-images/")
+    assert urls["Backfill Broken"] == "https://down.example.com/b.jpg"

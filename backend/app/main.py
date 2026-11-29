@@ -933,6 +933,7 @@ def _create_recipe_with_matches(data: dict, choice: dict | None = None, cloud: d
         links = extract.link_ingredients_in_steps(data["steps"], ingredients, choice, cloud)
     recipe = repo.create_recipe(data["title"], data["source"], data["base_portions"],
                                 ingredients, data["steps"], _recipe_meta(data))
+    recipe = _localize_imported_image(recipe["id"], recipe)
     if links:
         return repo.set_step_ingredient_links(recipe["id"], links)
     return recipe
@@ -961,8 +962,14 @@ def refresh_recipe(recipe_id: str):
     ingredients, _rule_notes = import_rules.sanitize(ingredients)
     with telemetry.span("step_links", steps=len(data["steps"])):
         links = extract.link_ingredients_in_steps(data["steps"], ingredients, choice, cloud)
+    old_image_url = recipe.get("image_url") or ""
     result = repo.replace_recipe(recipe_id, data["title"], data["source"],
                                   data["base_portions"], ingredients, data["steps"], _recipe_meta(data))
+    result = _localize_imported_image(recipe_id, result)
+    # the refresh re-pulled the photo, so the previous local file (if any)
+    # is superseded — never leave orphans on disk
+    if RECIPE_IMAGE_MARKER in old_image_url and result.get("image_url") != old_image_url:
+        _remove_recipe_image_file({"image_url": old_image_url})
     if links:
         result = repo.set_step_ingredient_links(recipe_id, links)
     trace.finish("ok")
@@ -1499,6 +1506,44 @@ def _remove_recipe_image_file(recipe: dict) -> None:
             log.warning("could not remove recipe image %s", filename)
 
 
+def _localize_recipe_image(recipe_id: str, url: str) -> str | None:
+    """Download a recipe photo from the web and store it locally, so the
+    picture is independent of the source site. Returns the local
+    /api/recipe-images/ URL, or None on any failure (the web URL then stays
+    in place — a broken CDN never breaks an import)."""
+    if not (url or "").startswith(("http://", "https://")):
+        return None
+    try:
+        with httpx.Client(follow_redirects=True, timeout=20.0) as client:
+            resp = client.get(url, headers={"User-Agent": "Mozilla/5.0 (OpenPantry)"})
+            resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        log.warning("recipe image download failed (%s): %s", url, exc)
+        return None
+    content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if content_type and not content_type.startswith("image/"):
+        log.warning("recipe image skipped, not an image (%s): %s", content_type, url)
+        return None
+    data = resp.content
+    if not data or len(data) > 25 * 1024 * 1024:
+        log.warning("recipe image skipped (empty or over 25 MB): %s", url)
+        return None
+    subtype = content_type.split("/", 1)[1] if "/" in content_type else ""
+    ext = RECIPE_IMAGE_TYPES.get(subtype) or RECIPE_IMAGE_TYPES.get(
+        Path(url.split("?")[0]).suffix.lstrip(".").lower(), "jpg")
+    RECIPE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{recipe_id}_{repo.new_id()}.{ext}"
+    (RECIPE_IMAGE_DIR / filename).write_bytes(data)
+    return f"{RECIPE_IMAGE_MARKER}{filename}"
+
+
+def _localize_imported_image(recipe_id: str, recipe: dict) -> dict:
+    """Ingested recipes used to keep their photo as a web URL; downloads it
+    into local storage instead (same place uploads go)."""
+    local = _localize_recipe_image(recipe_id, recipe.get("image_url") or "")
+    return repo.set_recipe_image(recipe_id, local) if local else recipe
+
+
 @app.get("/api/recipe-images/{filename}")
 def recipe_image_file(filename: str):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", filename):
@@ -1538,6 +1583,26 @@ def remove_recipe_image(recipe_id: str):
         _remove_recipe_image_file(recipe)
     updated = repo.set_recipe_image(recipe_id, None)
     return camelize(updated)
+
+
+@app.post("/api/recipes/localize-images")
+def localize_recipe_images():
+    """One-off migration: download the web photos of every recipe that still
+    points at its source site and store them locally (same as ingestion does
+    now). Recipes with a local photo or no photo are skipped; failures leave
+    the web URL in place and are reported."""
+    localized, failed = 0, []
+    for r in repo.list_recipes():
+        url = r.get("image_url") or ""
+        if not url.startswith(("http://", "https://")):
+            continue
+        local = _localize_recipe_image(r["id"], url)
+        if local:
+            repo.set_recipe_image(r["id"], local)
+            localized += 1
+        else:
+            failed.append(r["title"])
+    return {"localized": localized, "failed": failed}
 
 
 @app.patch("/api/recipes/{recipe_id}")
