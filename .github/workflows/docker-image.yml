@@ -1,0 +1,57 @@
+name: docker-image
+
+# Builds and pushes the OpenPantry image to GitHub Container Registry for
+# every push to the two active branches. amd64 (N100/TrueNAS, x86 servers)
+# and arm64 (Rock 5) come out of the same multi-arch manifest, so all hosts
+# `docker pull ghcr.io/noflo/openpantry:<tag>`.
+#
+# Tags: branch name (main, matching-catalog), short commit sha, and `latest`
+# (tracks whichever of the two branches was pushed last — matching-catalog is
+# the live development branch, so `latest` follows the newest state).
+on:
+  push:
+    branches: [main, matching-catalog]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=sha,format=short
+            latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
