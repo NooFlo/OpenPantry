@@ -1,34 +1,39 @@
-# Installing OpenPantry on a TrueNAS SCALE home server (Intel N100)
+# OpenPantry on TrueNAS SCALE — step-by-step install
 
-OpenPantry runs fine on TrueNAS SCALE. Compatibility check:
+OpenPantry runs as two plain Docker containers and stores everything (SQLite + recipe images) in one folder, which makes it a clean fit for a TrueNAS SCALE home server. Verified requirements:
 
-| Requirement | OpenPantry | TrueNAS SCALE (N100) | OK? |
+| Requirement | OpenPantry needs | TrueNAS SCALE (N100) has | OK? |
 |---|---|---|---|
-| CPU arch | Multi-arch base images (`node:22-slim`, `python:3.12-slim`); no ARM-specific code | x86-64 | ✅ |
-| Runtime | Docker / Docker Compose | Built in (Docker + shell `docker compose`) | ✅ |
-| Devices | None for the core app — everything is HTTP | — | ✅ |
-| Storage | One volume at `/data` (SQLite + recipe images) | A regular ZFS dataset | ✅ |
-| Port | 8321 (TCP) | Any free port | ✅ |
+| CPU arch | Multi-arch base images (`node:22-slim`, `python:3.12-slim`), no ARM-only code | x86-64 | ✅ |
+| Runtime | Docker + Compose | Built in | ✅ |
+| Devices | None (scanner bridge runs elsewhere) | — | ✅ |
+| Storage | One volume mounted at `/data` | A ZFS dataset | ✅ |
+| Port | 8321/TCP | Any free port | ✅ |
 
-**TrueNAS CORE does not work** — it is FreeBSD and has no Docker. Check which you have:
-`System > General` shows *SCALE*, or via SSH: `uname -s` → `Linux` (SCALE) or `FreeBSD` (CORE). On CORE, migrate to SCALE first or run OpenPantry in a Linux VM/jail.
+**TrueNAS CORE does not work** — it is FreeBSD with no Docker. Check first: UI shows *SCALE* under the logo, or run `uname -s` over SSH — `Linux` = SCALE (good), `FreeBSD` = CORE (migrate to SCALE or run OpenPantry in a Linux VM).
 
-The USB barcode-scanner bridge is the only piece that does *not* belong on TrueNAS: it reads the scanner via `evdev` on the machine the scanner is plugged into. Keep it on the Rock 5 (or any Linux box near the scanner) and point it at the TrueNAS IP (see [Scanner bridge](#scanner-bridge)).
+The steps below use the TrueNAS **shell** (`System → Advanced → Shell` in the UI, or SSH) because it is the only route that can build the image from source. Everything else (datasets, snapshots, scheduled tasks) is done in the UI. Expect ~10 minutes of your time plus a first build of a few minutes on the N100.
 
-## 1. Create a dataset for the app data
+---
 
-In the TrueNAS UI: **Datasets → Add Dataset** on your pool (here: `tank`):
+## Step 0 — Enable SSH
 
-- Name: `apps/openpantry` (parent `apps` created automatically)
-- Leave defaults (ZFS, no special ACLs — the container runs as root)
+Only needed if you'll work from your laptop instead of the web-shell.
 
-This will hold the SQLite database, recipe images, and Ollama models if you run it. Snapshots of this dataset are your backups (ZFS snapshots are atomic, so a snapshot of an open SQLite database is consistent as long as db and WAL live in the same dataset — they do).
+1. **System → Services** → find *SSH* → toggle **Running** and click the pencil to edit.
+2. Under *SSH Settings* tick **Login as Root with Password** (or add your key), then **Save**.
 
-Via shell this is `/mnt/tank/apps/openpantry`.
+## Step 1 — Create the dataset for app data
 
-## 2. Get the source onto the server
+1. **Datasets** (left menu) → select your pool (here `tank`) → **Add Dataset**.
+2. *Name*: `apps` → leave everything default → **Create Dataset**.
+3. Select the new `apps` dataset → **Add Dataset** again → *Name*: `openpantry` → **Create Dataset**.
 
-SSH into TrueNAS, then either clone the GitHub repo:
+This gives you `/mnt/tank/apps/openpantry` — database, recipe images and (optionally) Ollama models will live here. It's a normal dataset, so TrueNAS snapshot tasks can back it up.
+
+## Step 2 — Get the source code
+
+In the shell:
 
 ```bash
 cd /mnt/tank/apps/openpantry
@@ -36,24 +41,22 @@ git clone https://github.com/NooFlo/OpenPantry.git
 cd OpenPantry
 ```
 
-…or, if you want the exact state of a working checkout (e.g. unpushed local commits), copy it from that machine:
+Fresh from GitHub you get the newest released state. If your laptop has unpushed commits, either push them first or carry them over as a bundle:
 
 ```bash
-# on the other machine
+# on the laptop
 git bundle create /tmp/openpantry.bundle <base>..matching-catalog
 scp /tmp/openpantry.bundle root@<truenas-ip>:/mnt/tank/apps/openpantry/
-# on TrueNAS
-cd /mnt/tank/apps/openpantry/OpenPantry
+# on TrueNAS, inside /mnt/tank/apps/openpantry/OpenPantry
 git fetch ../openpantry.bundle matching-catalog && git checkout -B matching-catalog FETCH_HEAD
 ```
 
-The image is built on the server itself (the N100 handles it; the `npm ci` + Vite build takes a few minutes on first run).
+## Step 3 — Create the TrueNAS compose file
 
-## 3. Compose file with host paths
+The repo's `docker-compose.yml` uses named Docker volumes; on TrueNAS you want your dataset instead. Create `docker-compose.truenas.yml` next to it:
 
-The repo's `docker-compose.yml` uses named volumes. For TrueNAS you want your dataset instead, so create `docker-compose.truenas.yml` in the repo root:
-
-```yaml
+```bash
+cat > docker-compose.truenas.yml <<'EOF'
 services:
   openpantry:
     build: .
@@ -78,85 +81,92 @@ services:
     volumes:
       - /mnt/tank/apps/openpantry/ollama:/root/.ollama
     restart: unless-stopped
+EOF
 ```
+
+**LLM choice on an N100:** with the compose above, receipt/recipe extraction runs `qwen2.5:3b-instruct` on the N100's CPU — works, but takes tens of seconds per receipt. Faster: skip local Ollama entirely and use a cloud model (any OpenAI-compatible API, defaults to Mistral) — in the app under *Model settings*. If you go cloud-only, delete the `ollama:` service, the `depends_on:` block and the `OLLAMA_URL` line before the next step.
 
 Optional env vars (see `.env.example`): `HA_URL`, `HA_TOKEN`, `HA_ENTITY` to push the shopping list to Home Assistant.
 
-If you prefer the TrueNAS **Apps UI** (Electric Eel 24.10+): *Apps → Discover → Manage Custom Apps → Install via YAML*. The UI cannot run `build:` — build the image once from the shell (`docker compose -f docker-compose.truenas.yml build`), then reference `image: openpantry-openpantry:latest` in the YAML instead of `build: .`. The shell route below is simpler and keeps updates one command.
+## Step 4 — (migrating from the Rock 5?) copy your data in
 
-### LLM choice on an N100
-
-The N100 can run `qwen2.5:3b-instruct` on CPU via the bundled Ollama container, but extraction (receipts/recipes) will be slow (tens of seconds per receipt). Two alternatives:
-
-- **Cloud model (no Ollama container needed):** in the app's *Model settings*, pick the cloud provider — any OpenAI-compatible API, defaults to Mistral's — and enter an API key. Then drop the `ollama` service and `OLLAMA_URL` from the compose file.
-- **Keep Ollama elsewhere:** point `OLLAMA_URL` at any Ollama on your LAN.
-
-## 4. (Optional) migrate your existing data
-
-If you are moving from the Rock 5, copy its database in before the first start:
+Do this **before** the first start, otherwise skip to Step 5.
 
 ```bash
 mkdir -p /mnt/tank/apps/openpantry/data
-# from the laptop backup (verified 2026-11-28):
-scp ~/Downloads/OpenPantry-backups/rock5-2026-11-28/pantry-live-backup.db root@<truenas-ip>:/mnt/tank/apps/openpantry/data/pantry.db
+# from the laptop that holds the verified Rock 5 backup:
+# scp ~/Downloads/OpenPantry-backups/rock5-2026-11-28/pantry-live-backup.db root@<truenas-ip>:/mnt/tank/apps/openpantry/data/pantry.db
 ```
 
-Recipe images (if any exist) go to `/mnt/tank/apps/openpantry/data/recipe_images/`. Start with an empty `data/` dir for a fresh install.
+Recipe images (if you have any) belong in `/mnt/tank/apps/openpantry/data/recipe_images/`. The schema matches as long as the Rock 5 ran the same git commit.
 
-## 5. Start it
+## Step 5 — Build and start
 
 ```bash
 cd /mnt/tank/apps/openpantry/OpenPantry
 docker compose -f docker-compose.truenas.yml up -d --build
 ```
 
-First run only, if you use local Ollama, pull the model once:
+If you keep local Ollama, pull the model once (a few GB, one-time):
 
 ```bash
 docker compose -f docker-compose.truenas.yml exec ollama ollama pull qwen2.5:3b-instruct
 ```
 
-The UI is on `http://<truenas-ip>:8321`. Both containers have `restart: unless-stopped`, so they come back after a reboot on their own.
+Both services use `restart: unless-stopped`, so they also come back by themselves after a TrueNAS reboot.
 
-## 6. Verify
+## Step 6 — Verify
 
 ```bash
 curl -s http://localhost:8321/api/items | python3 -c 'import json,sys; print("items:", len(json.load(sys.stdin)))'
-docker compose -f docker-compose.truenas.yml logs openpantry | tail
+docker compose -f docker-compose.truenas.yml ps
+docker compose -f docker-compose.truenas.yml logs openpantry | tail -5
 ```
 
-## Scanner bridge
+Expect `items: 0` (fresh) or your migrated count, both containers `Up`, and no tracebacks in the log. Then open the app on any device in the LAN:
 
-The bridge daemon reads the USB scanner and talks plain HTTP to the backend, so it runs wherever the scanner is plugged in (e.g. leave it on the Rock 5):
+> **http://\<truenas-ip\>:8321**
+
+## Step 7 — Point the scanner bridge at it (if you use one)
+
+The USB barcode daemon reads the scanner with `evdev`, so it runs on the machine the scanner is plugged into — **not** on TrueNAS. On that machine (e.g. the Rock 5), edit the systemd unit:
 
 ```ini
-# in the systemd unit on the scanner machine
 Environment=PANTRY_URL=http://<truenas-ip>:8321
 ```
 
-NFC tags, QR stickers and phone links (`http://<truenas-ip>:8321/c/<item>`) work without the bridge.
+then `systemctl daemon-reload && systemctl restart barcode-bridge`. Scans, NFC tags and QR stickers all work over plain HTTP from wherever they are.
 
-## Updates
+## Step 8 — Set up backups
+
+1. **Data Protection → Periodic Snapshot Tasks → Add**:
+   - *Dataset*: `tank/apps/openpantry` · *Recursive*: on
+   - *Schedule*: daily, keep 14 days
+2. Off-box copy (recommended): **Data Protection → Periodic Tasks → Add** — a shell job that rsyncs the dataset (or the consistent in-container backup below) to another machine:
+
+```bash
+docker compose -f /mnt/tank/apps/openpantry/OpenPantry/docker-compose.truenas.yml exec openpantry \
+  python -c "import sqlite3; s=sqlite3.connect('/data/pantry.db'); d=sqlite3.connect('/data/pantry-backup.db'); s.backup(d); d.close()"
+```
+
+ZFS snapshots of an open SQLite database are safe here: db and WAL files sit in the same dataset, so the snapshot is atomic.
+
+---
+
+## Updating
 
 ```bash
 cd /mnt/tank/apps/openpantry/OpenPantry
-git pull            # or fetch from a fresh bundle of the latest local commits
+git pull            # or fetch from a fresh bundle
 docker compose -f docker-compose.truenas.yml up -d --build
 ```
 
-Your data never leaves the dataset; rebuilds don't touch it.
+Rebuilds never touch `/data` — your inventory survives updates untouched.
 
-## Backups
+## Troubleshooting / rollback
 
-The database is a single file in `data/`. In TrueNAS:
+- **Port 8321 taken:** change the left side of the `ports:` line (`"8322:8321"`), UI is then on :8322.
+- **App down after reboot:** `docker compose -f docker-compose.truenas.yml ps` — if a container shows `Exited`, check its logs; it should start automatically (`restart: unless-stopped`).
+- **Move the install elsewhere (back to the Rock 5 or another box):** stop the containers, copy `data/pantry.db` plus `recipe_images/` to the target's `/data`, start there — same schema wherever both run the same commit.
 
-1. **ZFS snapshots:** *Data Protection → Periodic Snapshot Tasks* on the `apps/openpantry` dataset (daily, 2-week retention is plenty).
-2. **Off-box copy:** a *Periodic Task* (rsync or `scp`) that copies `data/pantry.db` somewhere else, or run an online backup first for a guaranteed-consistent copy:
-   ```bash
-   docker compose -f docker-compose.truenas.yml exec openpantry python -c \
-     "import sqlite3; s=sqlite3.connect('/data/pantry.db'); d=sqlite3.connect('/data/pantry-backup.db'); s.backup(d); d.close()"
-   ```
-
-## Rollback / moving back to the Rock 5
-
-Stop the container, copy `data/pantry.db` (plus `recipe_images/`) to the target machine's `/data`, start there. The schema is the same everywhere as long as both run the same git commit.
+> Note: apps installed from the shell are not managed by (or visible in) the TrueNAS **Apps** UI. That is fine — but if you prefer UI management, TrueNAS 24.10+ (*Apps → Discover → Manage Custom Apps → Install via YAML*) can run the same compose after you build the image once from the shell and swap `build: .` for `image: openpantry-openpantry:latest`.
